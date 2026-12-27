@@ -11,8 +11,18 @@ mqtt_token = "REPLACE_ME"
 [broker]
 host = "REPLACE_ME"
 port = 1883
+# Enable TLS for MQTT (normally port 8883). Keep false only on a trusted LAN.
+tls = false
+ca_file = ""
+client_cert_file = ""
+client_key_file = ""
+server_name = ""
+insecure_skip_verify = false
 
 [agent]
+# Fresh installs generate local_only=true and a unique IPC token automatically.
+# Set false after configuring real platform device credentials and broker.
+local_only = false
 heartbeat_seconds = 60
 log_level = "info"
 # ipc_token is optional; defaults to "ocm-" + mqtt_token
@@ -21,16 +31,35 @@ media_upload_url = ""
 media_upload_token = ""
 # mpv executable path; empty searches ability.exe directory, then bin\\mpv.exe.
 mpv_path = ""
+# Cloud/SP HTTP contracts. Empty values keep the optional flows disabled.
+pending_commands_url = ""
+# 校内通知事件、配置版本对账与诊断补传；可选，必须 HTTPS（环回测试例外）。
+# 例：https://sp.school.local/api/v1/device-channel/{sn}
+campus_url = ""
+activation_url = ""
+activation_code = ""
+version_url = ""
+credential_rotate_url = ""
+credential_rotate_hours = 720
 
 # [av] 本地杀毒引擎能力(ability 进程内)。全部可省略,省略即默认值。
 # [av]
 # enabled = true                # false 时 ability 进程不加载杀毒能力
-# db_path = ""                  # 签名库路径;默认 %ProgramData%\oneclassmesh\av\signatures.json
-# quarantine_dir = ""           # 隔离区目录;默认 %ProgramData%\oneclassmesh\av\quarantine
-# threads = 0                   # 扫描线程数;0=自动(最多 8)
-# max_file_size_mb = 0          # 超过此大小跳过;0=默认 512MB
-# enable_heuristics = true      # 双扩展名可执行文件启发式(如 invoice.pdf.exe)
-# default_on_detect = "quarantine"  # 检出后动作: quarantine | report
+# deployment = "embedded"       # embedded | sidecar | service
+# socket = ""                   # 优先连接此 Unix socket
+# address = "127.0.0.1:3310"    # 独立服务可指定内网 IP
+# allow_remote = false          # 仅在防火墙已限制来源时启用
+# shared_paths = false          # 外部本机守护进程可访问同路径时开启
+# database_dir = ""             # 默认数据目录 av/database
+# update_mode = "online"        # online | private | offline
+# private_mirror = ""
+# quarantine_dir = ""           # 默认数据目录 av/quarantine
+# threads = 2                   # 1–4
+# queue_seconds = 3
+# timeout_seconds = 600
+# max_file_size_mb = 1536
+# enable_heuristics = false     # 额外按双扩展名隔离
+# default_on_detect = "quarantine"  # 旧版 report 也执行隔离
 # exclusions = []               # 排除路径前缀,如 "D:\data\trusted"
 # scan_interval_hours = 0       # 定时扫描间隔;0=关闭
 # scan_mode = "quick"           # 定时扫描模式: quick | full
@@ -38,7 +67,7 @@ mpv_path = ""
 # [popup] 弹窗/广告拦截能力(ability 进程内)。全部可省略,省略即默认值。
 # [popup]
 # enabled = true            # watcher 是否随进程启动(运行时可用 POPUP_SET_ENABLED 切换)
-# rules_path = ""           # 规则集路径;默认 %ProgramData%\oneclassmesh\popup\rules.json
+# rules_path = ""           # 规则集路径;默认 %ProgramData%\classaegis\popup\rules.json
 # interval_ms = 0           # 窗口枚举周期;0=默认 1000ms,最小 200ms
 # action = ""               # 默认处置动作: close | hide
 # max_events = 0            # 事件缓冲上限;0=默认 500
