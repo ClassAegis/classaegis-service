@@ -182,12 +182,12 @@ func TestThrottleRequiresElevation(t *testing.T) {
 func TestQosRegistryRoundtrip(t *testing.T) {
 	oldRoot, oldBase := qosRoot, qosBase
 	qosRoot = registry.CURRENT_USER
-	qosBase = `Software\OneClassMesh\test-qos`
+	qosBase = `Software\ClassAegis\test-qos`
 	t.Cleanup(func() {
 		qosRoot, qosBase = oldRoot, oldBase
-		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\OneClassMesh\test-qos\ocm-testapp`)
-		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\OneClassMesh\test-qos`)
-		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\OneClassMesh`)
+		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\ClassAegis\test-qos\ocm-testapp`)
+		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\ClassAegis\test-qos`)
+		_ = registry.DeleteKey(registry.CURRENT_USER, `Software\ClassAegis`)
 	})
 	w := &windowsOps{}
 	if err := w.qosApply("TestApp.exe", 500); err != nil {
@@ -196,7 +196,7 @@ func TestQosRegistryRoundtrip(t *testing.T) {
 		}
 		t.Fatalf("apply failed: %v", err)
 	}
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\OneClassMesh\test-qos\ocm-testapp`, registry.QUERY_VALUE)
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\ClassAegis\test-qos\ocm-testapp`, registry.QUERY_VALUE)
 	if err != nil {
 		t.Fatalf("policy key missing: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestQosRegistryRoundtrip(t *testing.T) {
 	if err := w.qosApply("TestApp.exe", 0); err != nil {
 		t.Fatalf("remove failed: %v", err)
 	}
-	if _, err := registry.OpenKey(registry.CURRENT_USER, `Software\OneClassMesh\test-qos\ocm-testapp`, registry.QUERY_VALUE); err == nil {
+	if _, err := registry.OpenKey(registry.CURRENT_USER, `Software\ClassAegis\test-qos\ocm-testapp`, registry.QUERY_VALUE); err == nil {
 		t.Fatal("policy key must be gone after rate=0")
 	}
 }
