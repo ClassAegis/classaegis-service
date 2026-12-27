@@ -1,4 +1,4 @@
-module github.com/OneClassMesh/oneclassmesh-agent
+module github.com/ClassAegis/classaegis-service
 
 go 1.23
 

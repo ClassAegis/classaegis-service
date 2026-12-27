@@ -22,8 +22,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/core"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/core/logx"
+	"github.com/ClassAegis/classaegis-service/internal/core"
+	"github.com/ClassAegis/classaegis-service/internal/core/logx"
 )
 
 const mutexName = `Local\ClassAegis.Launcher`

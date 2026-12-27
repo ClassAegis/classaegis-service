@@ -10,17 +10,17 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/core"
-	win "github.com/OneClassMesh/oneclassmesh-agent/internal/platform/windows"
+	"github.com/ClassAegis/classaegis-service/internal/ability"
+	"github.com/ClassAegis/classaegis-service/internal/core"
+	win "github.com/ClassAegis/classaegis-service/internal/platform/windows"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/audit"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/clean"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/popup"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/proc"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/wol"
+	"github.com/ClassAegis/classaegis-service/internal/ability/audit"
+	"github.com/ClassAegis/classaegis-service/internal/ability/clean"
+	"github.com/ClassAegis/classaegis-service/internal/ability/popup"
+	"github.com/ClassAegis/classaegis-service/internal/ability/proc"
+	"github.com/ClassAegis/classaegis-service/internal/ability/wol"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/core/netops"
+	"github.com/ClassAegis/classaegis-service/internal/core/netops"
 )
 
 func main() {

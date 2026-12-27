@@ -9,7 +9,7 @@ import (
 	"errors"
 	"log"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/core/netops"
+	"github.com/ClassAegis/classaegis-service/internal/core/netops"
 )
 
 // NetExecFunc delegates one network operation to core. Injectable for

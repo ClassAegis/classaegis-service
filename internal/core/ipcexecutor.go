@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ipc"
+	"github.com/ClassAegis/classaegis-service/internal/ipc"
 )
 
 // IPCExecutor forwards verified commands to the ability process over

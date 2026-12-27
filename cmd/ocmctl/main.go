@@ -12,7 +12,7 @@ import (
 
 	paho "github.com/eclipse/paho.mqtt.golang"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/core"
+	"github.com/ClassAegis/classaegis-service/internal/core"
 )
 
 func main() {

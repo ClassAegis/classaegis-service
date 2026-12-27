@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/core/netops"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ipc"
+	"github.com/ClassAegis/classaegis-service/internal/core/netops"
+	"github.com/ClassAegis/classaegis-service/internal/ipc"
 )
 
 // abilityAlive tracks the last ability-process registration timestamp

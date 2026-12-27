@@ -9,18 +9,18 @@ import (
 	"log"
 	"time"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/core"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/core/logx"
-	win "github.com/OneClassMesh/oneclassmesh-agent/internal/platform/windows"
+	"github.com/ClassAegis/classaegis-service/internal/ability"
+	"github.com/ClassAegis/classaegis-service/internal/core"
+	"github.com/ClassAegis/classaegis-service/internal/core/logx"
+	win "github.com/ClassAegis/classaegis-service/internal/platform/windows"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/audit"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/av"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/clean"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/media"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/popup"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/proc"
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ability/wol"
+	"github.com/ClassAegis/classaegis-service/internal/ability/audit"
+	"github.com/ClassAegis/classaegis-service/internal/ability/av"
+	"github.com/ClassAegis/classaegis-service/internal/ability/clean"
+	"github.com/ClassAegis/classaegis-service/internal/ability/media"
+	"github.com/ClassAegis/classaegis-service/internal/ability/popup"
+	"github.com/ClassAegis/classaegis-service/internal/ability/proc"
+	"github.com/ClassAegis/classaegis-service/internal/ability/wol"
 )
 
 func main() {

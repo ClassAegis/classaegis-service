@@ -4,7 +4,7 @@ package ability
 import (
 	"encoding/json"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/platform"
+	"github.com/ClassAegis/classaegis-service/internal/platform"
 )
 
 // desktopAbility is the built-in desktop capability module: the five M0

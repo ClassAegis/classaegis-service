@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/OneClassMesh/oneclassmesh-agent/internal/ipc"
+	"github.com/ClassAegis/classaegis-service/internal/ipc"
 )
 
 // Reporter forwards non-terminal progress of a running command to core
