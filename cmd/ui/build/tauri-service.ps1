@@ -7,6 +7,8 @@ $ErrorActionPreference = 'Stop'
 $uiRoot = Split-Path -Parent $PSScriptRoot
 $tauriRoot = Join-Path $uiRoot 'src-tauri'
 $buildOutput = Join-Path $uiRoot 'dist-tauri'
+$buildOutput = [IO.Path]::GetFullPath($buildOutput)
+if ($buildOutput -ne [IO.Path]::GetFullPath((Join-Path $uiRoot 'dist-tauri'))) { throw 'Unexpected frontend output directory' }
 $userProfile = [Environment]::GetFolderPath('UserProfile')
 
 $cargoPath = (Get-Command cargo -ErrorAction SilentlyContinue).Source

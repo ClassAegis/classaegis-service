@@ -100,6 +100,10 @@ func main() {
 		log.Fatalf("resolve executable failed: %v", err)
 	}
 	binDir := filepath.Dir(exePath)
+	if maintenanceActive(binDir) {
+		log.Printf("[launcher] installation maintenance active; startup skipped")
+		return
+	}
 
 	cfgPath := resolveConfigPath(*config, binDir)
 
@@ -137,7 +141,20 @@ func main() {
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-	<-quit
+	maintenancePoll := time.NewTicker(250 * time.Millisecond)
+	defer maintenancePoll.Stop()
+	waiting := true
+	for waiting {
+		select {
+		case <-quit:
+			waiting = false
+		case <-maintenancePoll.C:
+			if maintenanceActive(binDir) {
+				log.Printf("[launcher] installation maintenance requested; stopping guardian")
+				waiting = false
+			}
+		}
+	}
 	log.Printf("[launcher] shutting down children")
 	sup.stopAll()
 }
@@ -210,6 +227,11 @@ func withinDir(dir, path string) bool {
 }
 
 func (s *supervisor) start(c *child) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stop || maintenanceActive(s.dir) {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.running {
@@ -244,6 +266,9 @@ func (s *supervisor) start(c *child) {
 }
 
 func (s *supervisor) startUI() {
+	if maintenanceActive(s.dir) {
+		return
+	}
 	// candidates: packaged layout (<install>\课佑管家\ClassAegisService.exe, launcher
 	// lives in bin\) followed by development layouts.
 	candidates := []string{
