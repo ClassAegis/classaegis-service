@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ClassAegisService",
-  "version": "0.1.2",
+  "version": "0.1.15",
   "identifier": "io.github.classaegis.service",
   "build": {
     "beforeDevCommand": "npm run dev -- --host 127.0.0.1",
@@ -17,14 +17,12 @@
         "title": "ClassAegisService",
         "width": 980,
         "height": 660,
-        "minWidth": 820,
-        "minHeight": 560,
         "decorations": false,
-        "resizable": true,
+        "resizable": false,
         "maximizable": false,
         "fullscreen": false,
         "center": true,
-        "visible": true
+        "visible": false
       }
     ],
     "security": {
@@ -33,20 +31,37 @@
   },
   "bundle": {
     "active": true,
+    "icon": [
+      "icons/icon.ico"
+    ],
     "targets": [
       "nsis"
     ],
     "createUpdaterArtifacts": false,
     "windows": {
       "webviewInstallMode": {
-        "type": "downloadBootstrapper"
+        "type": "offlineInstaller"
+      },
+      "nsis": {
+        "template": "../build/installer.nsi",
+        "installMode": "perMachine",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "../build/installer-hooks.nsh",
+        "languages": [
+          "SimpChinese"
+        ],
+        "displayLanguageSelector": false
       }
     },
     "resources": {
       "../build/stage/bin/": "bin/",
       "../build/stage/conf/": "conf/",
+      "../build/stage/docs/": "docs/",
       "../build/stage/licenses/": "licenses/",
-      "../build/stage/docs/": "docs/"
+      "../build/stage/components.json": "components.json",
+      "../build/stage/Start-ClassAegis.ps1": "Start-ClassAegis.ps1",
+      "../build/stage/Maintenance-ClassAegis.ps1": "Maintenance-ClassAegis.ps1"
     },
     "license": "AGPL-3.0-only",
     "licenseFile": "../../../LICENSE"

@@ -1,9 +1,10 @@
 {
   "name": "classaegis-service-ui",
-  "version": "0.1.2",
+  "version": "0.1.15",
   "private": true,
   "description": "ClassAegisService desktop service",
   "scripts": {
+    "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File build/update-icons.ps1",
     "dev": "vite",
     "build": "vite build",
     "tauri:dev": "powershell -NoProfile -ExecutionPolicy Bypass -File build/tauri-service.ps1 -Dev",

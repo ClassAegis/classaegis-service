@@ -9,6 +9,10 @@ export function installDesktopBridge() {
   const invoke = window.__TAURI__.core.invoke
   window.ocm = {
     getStatus: () => invoke('get_status'),
+    getHardwareUsage: () => invoke('get_hardware_usage'),
+    startTask: (action, payload = {}, confirmed = false) => invoke('start_local_task', { action, payload, confirmed }),
+    listTasks: () => invoke('list_local_tasks'),
+    cancelTask: (id) => invoke('cancel_local_task', { id }),
     minimizeWindow: () => invoke('window_minimize'),
     closeWindow: () => invoke('window_close'),
     getAppInfo: () => invoke('get_app_info'),

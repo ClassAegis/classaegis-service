@@ -489,13 +489,14 @@ dependencies = [
 
 [[package]]
 name = "classaegis-service"
-version = "0.1.2"
+version = "0.1.15"
 dependencies = [
  "image",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "toml 1.2.1+spec-1.1.0",
 ]
 
 [[package]]
