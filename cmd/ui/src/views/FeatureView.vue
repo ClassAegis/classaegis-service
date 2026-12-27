@@ -1,15 +1,34 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup>
-import { computed, ref } from 'vue'
-import { Brush, Search, FolderOpened, Monitor, Connection, Cpu, RefreshLeft, Lock, Box, ArrowRight, Clock, DocumentChecked } from '@element-plus/icons-vue'
+import { computed, onMounted, ref } from 'vue'
+import { Brush, Search, FolderOpened, Monitor, Connection, Cpu, RefreshLeft, Lock, Box, ArrowRight, ArrowLeft, Bell, Clock, DocumentChecked } from '@element-plus/icons-vue'
+import { entryOperations, operationInfo } from '../featureOperations'
+import { taskState, refreshTasks, finished } from '../tasks'
 
 import ShieldIcon from '../components/ShieldIcon.vue'
+import FeatureActions from '../components/FeatureActions.vue'
+import SoftwareInventory from '../components/SoftwareInventory.vue'
+import HardwareInventory from '../components/HardwareInventory.vue'
 import PopupIcon from '../components/PopupIcon.vue'
 import SoftwareIcon from '../components/SoftwareIcon.vue'
 import ToolboxIcon from '../components/ToolboxIcon.vue'
 
-const props = defineProps({ page: { type: String, required: true } })
+const props = defineProps({ page: { type: String, required: true }, operation: { type: String, default: '' } })
+const emit = defineEmits(['open-operation', 'back'])
 const selected = ref(null)
+const detail = computed(() => operationInfo(props.page, props.operation))
+const activeTask = computed(() => taskState.tasks.find(task => !finished(task) && ({ antivirus: /^AV_/, cleanup: /^CLEAN_/, popup: /^POPUP_/, tools: /^(PROC_|WOL_|DEVICE_|DISPLAY_|AUDIO_|CAMERA_|MESSAGE_|SEND_MESSAGE)/ }[props.page])?.test(task.type)))
+function resume() {
+  const type = activeTask.value?.type || ''
+  const target = props.page === 'antivirus' ? 'scan-records' : props.page === 'cleanup' ? 'clean-records' : props.page === 'popup' ? 'popup-records' : /^(MESSAGE_|SEND_MESSAGE)/.test(type) ? 'messages' : type.startsWith('PROC_') ? 'processes' : type === 'WOL_WAKE' ? 'wake' : type === 'WOL_ARP' ? 'network' : type === 'DEVICE_INFO' ? 'audit' : 'hardware'
+  emit('open-operation', target)
+}
+onMounted(() => { if (props.page !== 'freeze') refreshTasks().catch(() => {}) })
+function activate(item) {
+  const reason = props.page === 'freeze' ? '当前客户端尚未实现分区保护与系统还原，无法在这里开启保护。' : props.page === 'software' && item.title === '安装记录' ? '软件清单显示应用上报的安装日期；持续安装变更记录尚未接入。' : item.title === '远程桌面' ? '本地桌面预览程序尚未接入 Core 会话服务，当前不能在此建立远程连接。' : item.title === '启动管理' ? '当前客户端尚未提供启动项管理接口。' : ''
+  if (reason) selected.value = { ...item, reason }
+  else if (entryOperations[props.page]?.[item.title]) emit('open-operation', entryOperations[props.page][item.title])
+}
 const sections = {
   software: { eyebrow: '应用管理', title: '教学所需，井然有序', description: '集中查看已安装应用，让软件维护与课堂准备更轻松。', label: '软件管理', action: '查看已装软件', icon: SoftwareIcon, tone: 'blue', note: '按名称、类型和安装时间整理设备上的应用', cards: [
     { title: '已装软件', description: '查看应用版本与安装信息', icon: SoftwareIcon },
@@ -45,38 +64,64 @@ const tools = [
   { title: '远程唤醒', description: '唤醒同一网络中的终端', icon: Clock, category: '网络' },
   { title: '启动管理', description: '查看开机启动项与启动顺序', icon: Box, category: '系统' },
   { title: '设备审计', description: '查看设备与系统信息', icon: DocumentChecked, category: '系统' },
+  { title: '硬件清单', description: '处理器、内存、主板及其他本机硬件', icon: Monitor, category: '系统' },
+  { title: '消息通知', description: '公告、跑马灯与全屏消息', icon: Bell, category: '协作' },
 ]
 </script>
 
 <template>
   <section class="feature-page" :key="page">
+    <template v-if="detail">
+      <button class="back-link" type="button" @click="emit('back')"><el-icon><ArrowLeft /></el-icon>返回{{ section?.label || '工具箱' }}</button>
+      <header class="operation-heading"><span class="feature-eyebrow">{{ section?.label || '工具箱' }}</span><h1 tabindex="-1">{{ detail.title }}</h1><p>{{ detail.description }}</p></header>
+      <SoftwareInventory v-if="operation==='software-list'" />
+      <HardwareInventory v-else-if="operation==='hardware'" />
+      <FeatureActions v-else :key="operation" :page="page" :operation="operation" />
+    </template>
+    <template v-else>
     <header class="feature-heading">
-      <div><span class="feature-eyebrow">{{ section?.eyebrow || '实用工具' }}</span><h1>{{ section?.label || '工具箱' }}</h1></div>
-      <span class="design-tag">界面预览</span>
+      <div><span class="feature-eyebrow">{{ section?.eyebrow || '实用工具' }}</span><h1 tabindex="-1">{{ section?.label || '工具箱' }}</h1></div>
+      <span class="design-tag">{{ page === 'freeze' ? '尚未接入' : '本机功能' }}</span>
     </header>
+    <button v-if="activeTask" class="running-task" @click="resume"><span><i></i>{{ ['antivirus','cleanup'].includes(page) ? '有任务正在后台执行' : '正在读取功能结果' }}</span><span>查看{{ page === 'antivirus' ? '扫描进度' : '任务进度' }}<el-icon><ArrowRight /></el-icon></span></button>
 
     <template v-if="section">
       <div class="feature-hero" :class="section.tone">
-        <div class="feature-copy"><h2>{{ section.title }}</h2><p>{{ section.description }}</p><button class="feature-primary" @click="selected = { title: section.action, description: section.note }"><el-icon :size="17"><component :is="section.icon" /></el-icon>{{ section.action }}<el-icon :size="14"><ArrowRight /></el-icon></button><small>{{ section.note }}</small></div>
+        <div class="feature-copy"><h2>{{ section.title }}</h2><p>{{ section.description }}</p><button class="feature-primary" @click="activate({ title: section.action, description: section.note })"><el-icon :size="17"><component :is="section.icon" /></el-icon>{{ section.action }}<el-icon :size="14"><ArrowRight /></el-icon></button><small>{{ section.note }}</small></div>
         <div class="feature-art" aria-hidden="true"><span class="orbit orbit-one"></span><span class="orbit orbit-two"></span><span class="art-dot"></span><div class="art-core"><el-icon :size="72"><component :is="section.icon" /></el-icon></div></div>
       </div>
       <div class="feature-section-title"><h3>常用功能</h3><span>按需管理，更有条理</span></div>
-      <div class="feature-cards"><button v-for="card in section.cards" :key="card.title" class="feature-card" @click="selected = card"><span class="feature-card-icon" :class="section.tone"><el-icon :size="23"><component :is="card.icon" /></el-icon></span><strong>{{ card.title }}</strong><p>{{ card.description }}</p><el-icon class="card-arrow" :size="13"><ArrowRight /></el-icon></button></div>
-      <div class="feature-summary"><span class="summary-label">{{ page === 'freeze' ? '保护策略' : '管理范围' }}</span><span v-for="item in section.items" :key="item"><i></i>{{ item }}</span><small>等待配置</small></div>
+      <div class="feature-cards"><button v-for="card in section.cards" :key="card.title" class="feature-card" @click="activate(card)"><span class="feature-card-icon" :class="section.tone"><el-icon :size="23"><component :is="card.icon" /></el-icon></span><strong>{{ card.title }}</strong><p>{{ card.description }}</p><el-icon class="card-arrow" :size="13"><ArrowRight /></el-icon></button></div>
+      <div class="feature-summary"><span class="summary-label">{{ page === 'freeze' ? '保护策略' : '管理范围' }}</span><span v-for="item in section.items" :key="item"><i></i>{{ item }}</span></div>
+      <div v-if="page === 'antivirus'" class="feature-links"><button @click="activate({title:'病毒库管理'})">病毒库管理<el-icon><ArrowRight /></el-icon></button><button @click="activate({title:'扫描记录'})">扫描记录<el-icon><ArrowRight /></el-icon></button></div>
     </template>
 
     <template v-else>
-      <div class="tools-intro"><span class="tools-intro-icon"><el-icon :size="25"><ToolboxIcon /></el-icon></span><div><h2>常用能力，随手可达</h2><p>设备维护、网络排查与课堂协作，集中在这里。</p></div><span class="tool-count">06 <small>项工具</small></span></div>
+      <div class="tools-intro"><span class="tools-intro-icon"><el-icon :size="25"><ToolboxIcon /></el-icon></span><div><h2>常用能力，随手可达</h2><p>设备维护、网络排查与课堂协作，集中在这里。</p></div><span class="tool-count">{{ String(tools.length).padStart(2,'0') }} <small>项工具</small></span></div>
       <div class="feature-section-title"><h3>全部工具</h3><span>系统 · 网络 · 协作</span></div>
-      <div class="tools-grid"><button v-for="tool in tools" :key="tool.title" class="tool-card" @click="selected = tool"><span class="tool-icon"><el-icon :size="25"><component :is="tool.icon" /></el-icon></span><span class="tool-copy"><strong>{{ tool.title }}</strong><small>{{ tool.description }}</small></span><span class="tool-category">{{ tool.category }}</span><el-icon class="tool-arrow" :size="14"><ArrowRight /></el-icon></button></div>
+      <div class="tools-grid"><button v-for="tool in tools" :key="tool.title" class="tool-card" @click="activate(tool)"><span class="tool-icon"><el-icon :size="25"><component :is="tool.icon" /></el-icon></span><span class="tool-copy"><strong>{{ tool.title }}</strong><small>{{ tool.description }}</small></span><span class="tool-category">{{ tool.category }}</span><el-icon class="tool-arrow" :size="14"><ArrowRight /></el-icon></button></div>
       <p class="tools-note">让维护更简单，让课堂更专注。</p>
     </template>
-    <el-dialog :model-value="!!selected" :title="selected?.title" width="360px" class="feature-preview-dialog" @close="selected = null"><p>{{ selected?.description }}</p><p>当前为界面样式预览，功能操作将在后续接入。</p><template #footer><el-button type="primary" @click="selected = null">知道了</el-button></template></el-dialog>
+    </template>
+    <el-dialog :model-value="!!selected" :title="selected?.title" width="360px" class="feature-preview-dialog" @close="selected = null"><p>{{ selected?.description }}</p><p>{{ selected?.reason }}</p><template #footer><el-button type="primary" @click="selected = null">知道了</el-button></template></el-dialog>
   </section>
 </template>
 
 <style scoped>
 .feature-page { max-width: 1040px; margin: 0 auto; }
+.back-link { display:inline-flex; align-items:center; gap:7px; padding:0; border:0; background:transparent; color:var(--slate); font-size:12px; cursor:pointer; }
+.back-link:hover { color:var(--accent); }
+.operation-heading { margin:17px 0 16px; }
+.operation-heading h1 { margin:5px 0 6px; font-size:22px; font-weight:600; outline:none; }
+.operation-heading p { margin:0; color:var(--slate); font-size:12px; line-height:1.8; }
+.running-task { display:flex; width:100%; justify-content:space-between; gap:12px; align-items:center; margin:0 0 18px; padding:13px 16px; border:1px solid var(--line); border-radius:9px; background:var(--accent-soft); color:var(--ink); font-size:12px; cursor:pointer; }
+.running-task span { display:flex; align-items:center; gap:8px; }
+.running-task i { width:6px; height:6px; border-radius:50%; background:var(--accent); }
+.running-task span:last-child { color:var(--accent); }
+.feature-links { display:flex; gap:16px; margin-top:18px; }
+.feature-links button { display:flex; align-items:center; gap:8px; border:0; background:transparent; color:var(--slate); padding:6px 0; font-size:11px; cursor:pointer; }
+.feature-links button:hover { color:var(--accent); }
+.back-link:focus-visible,.feature-links button:focus-visible,.running-task:focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
 .feature-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
 .feature-eyebrow { color: var(--muted); font-size: 10px; letter-spacing: 1px; }
 .feature-heading h1 { margin: 7px 0 0; font-size: 23px; font-weight: 600; }
@@ -112,4 +157,7 @@ const tools = [
 </style>
 <style>
 .feature-preview-dialog { --el-dialog-bg-color: #28292a; --el-text-color-primary: #f1f1ef; --el-text-color-regular: #a0a19e; border: 1px solid #414344; border-radius: 12px; }.feature-preview-dialog p { line-height: 1.8; font-size: 12px; }
+</style>
+<style scoped>
+.operation-heading{margin:12px 0 13px}.operation-heading>.feature-eyebrow{display:none}.operation-heading h1{margin:0 0 5px;font-size:22px}.operation-heading p{font-size:11px;line-height:1.6}
 </style>

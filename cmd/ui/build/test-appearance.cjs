@@ -37,7 +37,7 @@ const server = http.createServer((req,res) => {
    assert(await theme()==='light','light theme on '+label);
    if(['杀毒','弹窗拦截','软件管理','工具箱','首页'].includes(label)) await page.screenshot({path:`out/design-preview/${slug}-light.png`});
  }
- await page.getByRole('button',{name:'网络诊断',exact:false}).click();
+ await page.getByRole('button',{name:'远程桌面',exact:false}).click();
  const dialog=page.getByRole('dialog');await dialog.waitFor();
  assert(await page.locator('.el-dialog').evaluate(el=>getComputedStyle(el).backgroundColor)==='rgb(255, 255, 255)','preview dialog uses light surface');
  await page.getByRole('button',{name:'知道了'}).click();
@@ -54,10 +54,9 @@ const server = http.createServer((req,res) => {
    await page.waitForTimeout(200);
    await page.screenshot({path:`out/design-preview/${slug}-dark.png`});
  }
- await page.getByRole('button',{name:'查看已装软件',exact:true}).click();
- await page.getByRole('dialog').waitFor();
- assert(await page.getByRole('dialog').innerText().then(text=>text.includes('预览')),'software management opens preview explanation');
- await page.getByRole('button',{name:'知道了'}).click();
+ await page.getByRole('button',{name:/^软件卸载/}).click();
+ await page.getByRole('heading',{name:'已安装软件',exact:true}).waitFor();
+ assert(await page.getByRole('button',{name:'刷新软件列表'}).isVisible(),'software uninstall entry opens the installed-app list');
  await page.getByRole('button',{name:'设置',exact:true}).click();
  await page.getByRole('radio',{name:'跟随系统'}).check();
  await page.emulateMedia({colorScheme:'light'});
@@ -88,6 +87,10 @@ const server = http.createServer((req,res) => {
  assert(await page.locator('.check-result.ok').count()===3,'checkup displays three healthy services from status response');
  assert(await page.locator('.device-facts').innerText().then(t=>t.includes('TEST-DEVICE-001')&&t.includes('0.1.2')),'device information comes from status response');
  await page.screenshot({path:'out/design-preview/home-small-healthy.png'});
+ await page.evaluate(()=>{window.ocm.getStatus=async()=>({ok:true,data:{connected:false,localOnly:true,abilityAlive:true}})});
+ await page.getByRole('button',{name:'全面体检',exact:true}).click();
+ await page.getByRole('heading',{name:'设备运行状态良好',exact:true}).waitFor();
+ assert(await page.locator('.check-results').innerText().then(t=>t.includes('本地模式')&&!t.includes('已连接')),'local mode is usable without pretending cloud is connected');
  await page.evaluate(()=>{window.ocm.getStatus=async()=>({ok:true,data:{connected:false,abilityAlive:false}})});
  await page.getByRole('button',{name:'全面体检',exact:true}).click();
  await page.getByRole('heading',{name:'部分服务需要关注',exact:true}).waitFor();

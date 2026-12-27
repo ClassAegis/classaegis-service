@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, CircleClose, Connection, Monitor, Refresh, Warning, ArrowRight, Brush } from '@element-plus/icons-vue'
 import { preferences } from '../preferences'
@@ -9,37 +9,16 @@ import SoftwareIcon from '../components/SoftwareIcon.vue'
 import ToolboxIcon from '../components/ToolboxIcon.vue'
 
 const emit = defineEmits(['navigate'])
-const status = ref(null)
-const error = ref('')
-const loaded = ref(false)
-const checking = ref(false)
-const lastChecked = ref(0)
-let timer
-async function refreshStatus() {
-  if (checking.value) return
-  checking.value = true
-  try {
-    const res = await window.ocm.getStatus()
-    if (res?.ok && res.data) { status.value = res.data; error.value = '' }
-    else { status.value = null; error.value = res?.error || '无法连接核心服务' }
-  } catch (e) { status.value = null; error.value = String(e?.message || e || '无法连接核心服务') }
-  finally { loaded.value = true; lastChecked.value = Date.now(); checking.value = false }
-}
-function scheduleRefresh() {
-  clearInterval(timer)
-  if (preferences.value.refreshInterval > 0) timer = setInterval(refreshStatus, preferences.value.refreshInterval * 1000)
-}
-onMounted(() => { refreshStatus(); scheduleRefresh() })
-watch(() => preferences.value.refreshInterval, scheduleRefresh)
+import { status, error, loaded, checking, lastChecked, refreshStatus, unavailable } from '../runtime'
 const deviceLabel = computed(() => {
   const sn = status.value?.sn
   return sn ? preferences.value.maskDeviceId ? '••••••••' : String(sn) : '暂未读取'
 })
-onUnmounted(() => clearInterval(timer))
-const phase = computed(() => !loaded.value ? 'loading' : error.value || !status.value ? 'offline' : status.value.connected && status.value.abilityAlive ? 'ok' : 'partial')
+
+const phase = computed(() => !loaded.value ? 'loading' : error.value || !status.value ? 'offline' : (status.value.connected || status.value.localOnly) && status.value.abilityAlive && status.value.capabilities?.length && !Object.keys(status.value.unavailable || {}).length ? 'ok' : 'partial')
 const state = computed(() => ({
   loading: { label: '正在了解您的设备', note: '正在读取本机服务与连接状态。', badge: '读取中', icon: Refresh },
-  ok: { label: '设备运行状态良好', note: '核心服务、连接通道与能力服务均已就绪。', badge: '运行正常', icon: CircleCheck },
+  ok: { label: '设备运行状态良好', note: status.value?.localOnly ? '本机服务已就绪，当前未配置云平台连接。' : '核心服务、连接通道与能力服务均已就绪。', badge: '运行正常', icon: CircleCheck },
   partial: { label: '部分服务需要关注', note: '发现尚未就绪的服务，请查看下方检查结果。', badge: '需要关注', icon: Warning },
   offline: { label: '暂时无法读取设备状态', note: '请确认核心服务已启动，再重新进行体检。', badge: '服务离线', icon: CircleClose },
 })[phase.value])
@@ -48,8 +27,8 @@ const serviceRows = computed(() => {
   const known = loaded.value && !error.value && !!status.value
   return [
     { label:'核心服务', detail: known ? '本机服务响应正常' : loaded.value ? '无法连接本机核心服务' : '正在读取', tone:known?'ok':loaded.value?'offline':'loading', value:known?'正常':loaded.value?'不可达':'检查中', icon:ShieldIcon },
-    { label:'连接通道', detail:known ? status.value.connected?'设备连接已建立':'等待连接管理端':'核心服务就绪后检查', tone:known ? status.value.connected?'ok':'partial':'loading', value:known ? status.value.connected?'已连接':'未连接':'待检查', icon:Connection },
-    { label:'能力服务', detail:known ? status.value.abilityAlive?'本地能力服务运行中':'请检查能力服务是否启动':'核心服务就绪后检查', tone:known ? status.value.abilityAlive?'ok':'partial':'loading', value:known ? status.value.abilityAlive?'运行中':'未就绪':'待检查', icon:Monitor },
+    { label:'连接通道', detail:known ? status.value.localOnly?'本地模式，云平台尚未配置':status.value.connected?'设备连接已建立':'等待连接管理端':'核心服务就绪后检查', tone:known ? (status.value.localOnly || status.value.connected)?'ok':'partial':'loading', value:known ? status.value.localOnly?'本地模式':status.value.connected?'已连接':'未连接':'待检查', icon:Connection },
+    { label:'能力服务', detail:known ? status.value.abilityAlive?`已识别 ${status.value.capabilities?.length || 0} 项可用指令`:'请检查能力服务是否启动':'核心服务就绪后检查', tone:known ? status.value.abilityAlive?'ok':'partial':'loading', value:known ? status.value.abilityAlive?'运行中':'未就绪':'待检查', icon:Monitor },
   ]
 })
 const quickActions = [
@@ -82,9 +61,9 @@ async function selfCheck() {
     </section>
     <div class="overview-details">
       <section class="check-results" aria-labelledby="check-results-title"><div class="overview-section-title"><h2 id="check-results-title">运行检查</h2><span>共 3 项</span></div><div class="checks-panel"><div v-for="row in serviceRows" :key="row.label" class="check-row"><el-icon class="check-row-icon"><component :is="row.icon" /></el-icon><div><strong>{{ row.label }}</strong><small>{{ row.detail }}</small></div><span class="check-result" :class="row.tone"><i></i>{{ row.value }}</span></div></div></section>
-      <section class="home-shortcuts" aria-labelledby="home-shortcuts-title"><div class="overview-section-title"><h2 id="home-shortcuts-title">常用功能</h2><span>按需维护</span></div><div class="shortcut-panel"><button v-for="action in quickActions" :key="action.id" type="button" @click="emit('navigate',action.id)"><el-icon class="shortcut-icon"><component :is="action.icon" /></el-icon><span><strong>{{ action.label }}</strong><small>{{ action.note }}</small></span><el-icon class="shortcut-arrow"><ArrowRight /></el-icon></button></div></section>
+      <section class="home-shortcuts" aria-labelledby="home-shortcuts-title"><div class="overview-section-title"><h2 id="home-shortcuts-title">常用功能</h2><span>按需维护</span></div><div class="shortcut-panel"><button v-for="action in quickActions" :key="action.id" type="button" :disabled="!!unavailable(action.id)" @click="emit('navigate',action.id)"><el-icon class="shortcut-icon"><component :is="action.icon" /></el-icon><span><strong>{{ action.label }}</strong><small>{{ unavailable(action.id) || action.note }}</small></span><el-icon class="shortcut-arrow"><ArrowRight /></el-icon></button></div></section>
     </div>
-    <p class="checkup-scope">当前体检覆盖服务运行与连接状态；病毒扫描、垃圾清理和系统还原尚未接入体检。</p>
+    <p class="checkup-scope">{{ status?.unavailable?.AV_SCAN || (status?.capabilities?.includes('AV_SCAN') ? '杀毒引擎就绪' : '杀毒引擎未就绪') }} · {{ unavailable('cleanup') ? '清理服务未就绪' : '清理服务就绪' }} · {{ status?.capabilities?.includes('SEND_MESSAGE') ? '通知服务就绪' : '通知服务未就绪' }}</p>
   </div>
 </template>
 
@@ -110,7 +89,7 @@ async function selfCheck() {
 .overview-details { display:grid; grid-template-columns:1.1fr 1fr; gap:20px; margin-top:18px; }.overview-section-title { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }.overview-section-title h2 { margin:0; font-size:13px; font-weight:500; }.overview-section-title > span { color:var(--muted); font-size:10px; }
 .checks-panel,.shortcut-panel { min-height:144px; padding:0 16px; border:1px solid var(--card-line); border-radius:12px; background:var(--surface); }
 .check-row { display:flex; align-items:center; gap:11px; min-height:48px; border-bottom:1px solid var(--line); }.check-row:last-child { border:0; }.check-row-icon { color:var(--slate); font-size:20px; flex-shrink:0; }.check-row > div { display:grid; gap:5px; min-width:0; }.check-row strong { font-size:11px; font-weight:500; }.check-row small { color:var(--muted); font-size:10px; }.check-result { margin-left:auto; display:flex; align-items:center; gap:5px; white-space:nowrap; color:var(--muted); font-size:10px; }.check-result i { width:4px; height:4px; border-radius:50%; background:currentColor; }.check-result.ok { color:var(--ok); }.check-result.partial { color:var(--warning); }.check-result.offline { color:var(--danger); }
-.shortcut-panel { display:grid; grid-template-columns:1fr 1fr; padding:10px; gap:4px; }.shortcut-panel button { display:flex; align-items:center; gap:9px; min-width:0; padding:9px; border:0; border-radius:8px; background:transparent; color:var(--ink); text-align:left; cursor:pointer; }.shortcut-panel button:hover { background:var(--surface-soft); }.shortcut-icon { flex-shrink:0; font-size:23px; color:var(--slate); }.shortcut-panel button > span { display:grid; gap:5px; }.shortcut-panel strong { font-size:11px; font-weight:500; }.shortcut-panel small { color:var(--muted); font-size:9px; }.shortcut-arrow { margin-left:auto; color:var(--muted); font-size:10px; }
+.shortcut-panel { display:grid; grid-template-columns:1fr 1fr; padding:10px; gap:4px; }.shortcut-panel button { display:flex; align-items:center; gap:9px; min-width:0; padding:9px; border:0; border-radius:8px; background:transparent; color:var(--ink); text-align:left; cursor:pointer; }.shortcut-panel button:disabled { opacity:.55; cursor:not-allowed; }.shortcut-panel button:hover { background:var(--surface-soft); }.shortcut-icon { flex-shrink:0; font-size:23px; color:var(--slate); }.shortcut-panel button > span { display:grid; gap:5px; }.shortcut-panel strong { font-size:11px; font-weight:500; }.shortcut-panel small { color:var(--muted); font-size:9px; }.shortcut-arrow { margin-left:auto; color:var(--muted); font-size:10px; }
 .checkup-scope { margin:11px 0 0; color:var(--muted); font-size:10px; line-height:1.7; }
 button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }.spinning { animation:spin .9s linear infinite; }@keyframes spin { to { transform:rotate(360deg); } }
 @media (max-width:860px) { .checkup-hero { gap:23px; padding:20px; }.checkup-copy h2 { font-size:21px; }.checkup-action > span { display:none; }.overview-details { gap:14px; }.shortcut-panel { grid-template-columns:1fr 1fr; }.shortcut-panel small,.shortcut-arrow { display:none; }.shortcut-panel { min-height:144px; padding:5px; }.shortcut-panel button { padding:5px 9px; }.shortcut-icon { font-size:18px; } }

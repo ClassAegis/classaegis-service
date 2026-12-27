@@ -1,20 +1,34 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { HomeFilled, InfoFilled, Setting, Monitor, Brush, RefreshLeft } from '@element-plus/icons-vue'
 import StatusView from './views/StatusView.vue'
 import ShieldIcon from './components/ShieldIcon.vue'
+import appIcon from '../build/icons/128x128.png'
 import PopupIcon from './components/PopupIcon.vue'
 import SoftwareIcon from './components/SoftwareIcon.vue'
 import ToolboxIcon from './components/ToolboxIcon.vue'
 import AboutView from './views/AboutView.vue'
 import FeatureView from './views/FeatureView.vue'
 import SettingsView from './views/SettingsView.vue'
+import { operationInfo } from './featureOperations'
 
+import { useRuntime, unavailable } from './runtime'
+
+useRuntime()
 function minimizeWindow() { return window.ocm.minimizeWindow() }
 function closeWindow() { return window.ocm.closeWindow() }
 
 const page = ref('home')
+const operation = ref('')
+const content = ref(null)
+const operationTitle = computed(() => operationInfo(page.value, operation.value)?.title)
+function navigate(target) { operation.value = ''; page.value = target }
+watch([page, operation], async () => {
+  await nextTick()
+  if (content.value) content.value.scrollTop = 0
+  content.value?.querySelector('h1')?.focus({ preventScroll: true })
+})
 const navItems = [
   { id: 'home', label: '首页', icon: HomeFilled },
   { id: 'antivirus', label: '杀毒', icon: ShieldIcon },
@@ -30,29 +44,22 @@ const pageMeta = computed(() => [...navItems, { id: 'about', label: '关于课�
 <template>
   <div class="app-shell">
     <aside class="rail">
-      <div class="rail-brand" title="ClassAegisService">
-        <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
-          <path d="M24 5.5 39 11v10.8c0 9.7-5.8 16.8-15 21.2-9.2-4.4-15-11.5-15-21.2V11l15-5.5Z" fill="currentColor" opacity=".18" />
-          <path d="M24 8.5 36 13v8.7c0 7.9-4.4 13.8-12 17.6-7.6-3.8-12-9.7-12-17.6V13l12-4.5Z" stroke="currentColor" stroke-width="2.4" />
-          <path d="M16.5 24.5h6.1l4.4-6 4.5 5.8h.9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
-          <circle cx="16.5" cy="24.5" r="2.2" fill="currentColor" /><circle cx="27" cy="18.5" r="2.2" fill="currentColor" /><circle cx="32.4" cy="24.3" r="2.2" fill="currentColor" />
-        </svg>
-      </div>
+      <img class="rail-brand" :src="appIcon" alt="ClassAegisService" width="46" height="46" />
       <nav class="rail-nav" aria-label="主导航">
-        <button v-for="item in navItems" :key="item.id" type="button" class="rail-item" :class="{ active: page === item.id }" :title="item.label" @click="page = item.id">
+        <button v-for="item in navItems" :key="item.id" type="button" class="rail-item" :class="{ active: page === item.id }" :disabled="!!unavailable(item.id)" :title="unavailable(item.id) || item.label" @click="navigate(item.id)">
           <el-icon :size="21"><component :is="item.icon" /></el-icon>
           <span>{{ item.label }}</span>
         </button>
       </nav>
       <div class="rail-bottom">
-        <button type="button" class="rail-item" :class="{ active: page === 'about' }" title="关于课佑" @click="page = 'about'"><el-icon :size="20"><InfoFilled /></el-icon><span>关于</span></button>
-        <button type="button" class="rail-item" :class="{ active: page === 'settings' }" title="设置" @click="page = 'settings'"><el-icon :size="21"><Setting /></el-icon><span>设置</span></button>
+        <button type="button" class="rail-item" :class="{ active: page === 'about' }" title="关于课佑" @click="navigate('about')"><el-icon :size="20"><InfoFilled /></el-icon><span>关于</span></button>
+        <button type="button" class="rail-item" :class="{ active: page === 'settings' }" title="设置" @click="navigate('settings')"><el-icon :size="21"><Setting /></el-icon><span>设置</span></button>
       </div>
     </aside>
 
     <div class="workspace">
       <header class="topbar">
-        <div class="topbar-title"><strong>ClassAegisService</strong><span>/</span><span>{{ pageMeta.label }}</span></div>
+        <div class="topbar-title"><strong>ClassAegisService</strong><span>/</span><button v-if="operationTitle" class="breadcrumb-parent" @click="operation = ''">{{ pageMeta.label }}</button><span v-else>{{ pageMeta.label }}</span><template v-if="operationTitle"><span>/</span><span aria-current="page">{{ operationTitle }}</span></template></div>
         <div class="topbar-actions">
           <span class="protected-chip"><i></i> 本机状态监测</span>
           <span class="topbar-device"><el-icon :size="14"><Monitor /></el-icon>Windows 终端</span>
@@ -60,16 +67,16 @@ const pageMeta = computed(() => [...navItems, { id: 'about', label: '关于课�
             <button type="button" class="window-action" title="最小化" aria-label="最小化" @click="minimizeWindow">
               <svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M1 6h10" /></svg>
             </button>
-            <button type="button" class="window-action close" title="关闭" aria-label="关闭" @click="closeWindow">
+            <button type="button" class="window-action close" title="收起到托盘，继续接收通知" aria-label="收起到托盘" @click="closeWindow">
               <svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m1.5 1.5 9 9m0-9-9 9" /></svg>
             </button>
           </div>
         </div>
       </header>
 
-      <main :key="page" class="workspace-body">
-        <StatusView v-if="page === 'home'" @navigate="page = $event" />
-        <SettingsView v-else-if="page === 'settings'" @navigate="page = $event" /><AboutView v-else-if="page === 'about'" /><FeatureView v-else :key="page" :page="page" />
+      <main :key="page" ref="content" class="workspace-body">
+        <StatusView v-if="page === 'home'" @navigate="navigate" />
+        <SettingsView v-else-if="page === 'settings'" @navigate="navigate" /><AboutView v-else-if="page === 'about'" /><FeatureView v-else :key="page" :page="page" :operation="operation" @open-operation="operation = $event" @back="operation = ''" />
       </main>
 
       <footer class="workspace-footer">
@@ -121,8 +128,7 @@ button { font: inherit; }
 .app-shell { display: flex; height: 100%; min-width: 0; background: var(--canvas); }
 
 .rail { display: flex; width: 68px; flex: 0 0 68px; flex-direction: column; align-items: center; padding: 17px 6px 12px; border-right: 1px solid var(--shell-line); background: var(--rail-bg); }
-.rail-brand { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 12px; border-radius: 12px; background: var(--accent); color: #2a2118; box-shadow: 0 5px 16px rgba(227, 162, 75, .18); }
-.rail-brand svg { width: 32px; height: 32px; }
+.rail-brand { display: block; flex: 0 0 auto; margin-bottom: 8px; }
 .rail-nav, .rail-bottom { display: grid; width: 100%; gap: 2px; }
 .rail-nav { flex: 1; min-height: 0; overflow-y: auto; grid-template-rows: repeat(7, minmax(48px, 1fr)); align-content: stretch; }
 .rail-bottom { grid-auto-rows: 48px; flex-shrink: 0; margin-top: auto; padding-top: 10px; }
@@ -140,6 +146,8 @@ button { font: inherit; }
 .topbar-title { gap: 9px; color: var(--muted); font-size: 12px; }
 .topbar-title strong { color: var(--ink); font-size: 13px; }
 .topbar-title span:nth-child(2) { color: #5f605e; }
+.breadcrumb-parent { border:0; padding:0; background:transparent; color:var(--slate); font-size:inherit; cursor:pointer; -webkit-app-region:no-drag; }
+.breadcrumb-parent:hover { color:var(--accent); }
 .topbar-actions { align-self: stretch; gap: 12px; color: var(--muted); }
 .protected-chip { gap: 6px; color: var(--ok); font-size: 10px; }
 .protected-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(108, 196, 154, .1); }
@@ -164,4 +172,8 @@ button { font: inherit; }
   .topbar { padding: 0 0 0 17px; }
   .topbar-device { display: none; }
 }
+</style>
+
+<style scoped>
+.rail-item:disabled { opacity: .45; cursor: not-allowed; }
 </style>

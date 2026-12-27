@@ -3,7 +3,7 @@
 import { onMounted, ref } from 'vue'
 import { preferences, setPreference, resetPreferences, preferenceError } from '../preferences'
 import { Sunny, Moon, Monitor, Check, Setting, Bell } from '@element-plus/icons-vue'
-import { appearance, setAppearance, storageError } from '../appearance'
+import { appearance, defaultThemeColor, setAppearance, setThemeColor, storageError, themeColor } from '../appearance'
 const appInfo = ref(null)
 const infoError = ref('')
 async function loadAppInfo() {
@@ -11,11 +11,23 @@ async function loadAppInfo() {
   catch { infoError.value = '暂时无法读取程序信息，请在桌面程序中重试。' }
 }
 onMounted(loadAppInfo)
-function restoreDefaults() { resetPreferences(); setAppearance('system') }
+function restoreDefaults() {
+  resetPreferences()
+  setAppearance('system')
+  setThemeColor(defaultThemeColor)
+}
 const themes = [
   { id: 'light', label: '浅色模式', note: '明亮、清爽', icon: Sunny },
   { id: 'dark', label: '深色模式', note: '沉静、专注', icon: Moon },
   { id: 'system', label: '跟随系统', note: '随系统外观自动切换', icon: Monitor },
+]
+const themePresets = [
+  { label: '橙色（默认）', value: defaultThemeColor },
+  { label: '蓝色', value: '#3c7ce0' },
+  { label: '青色', value: '#1d9f9d' },
+  { label: '绿色', value: '#4b9b61' },
+  { label: '紫色', value: '#8b65ce' },
+  { label: '玫红', value: '#d35c81' },
 ]
 </script>
 
@@ -30,6 +42,21 @@ const themes = [
           <span class="theme-thumbnail" :class="theme.id" aria-hidden="true"><span class="thumbnail-rail"><i></i><b></b><b></b><b></b></span><span class="thumbnail-workspace"><span class="thumbnail-topbar"></span><span class="thumbnail-title"></span><span class="thumbnail-banner"></span><span class="thumbnail-cards"><i></i><i></i><i></i></span></span><span v-if="theme.id === 'system'" class="thumbnail-split"></span></span>
           <span class="theme-option-label"><el-icon :size="15"><component :is="theme.icon" /></el-icon><strong>{{ theme.label }}</strong><span class="theme-radio"><el-icon v-if="appearance === theme.id" :size="11"><Check /></el-icon></span></span><small>{{ theme.note }}</small>
         </label>
+      </div>
+      <div class="setting-row theme-color-row">
+        <label for="theme-color">主题色</label>
+        <div class="theme-color-controls">
+          <div class="theme-swatches" role="group" aria-label="快捷主题色">
+            <button v-for="preset in themePresets" :key="preset.value" type="button" class="theme-swatch"
+              :style="{ '--swatch': preset.value }" :title="preset.label" :aria-label="preset.label"
+              :aria-pressed="themeColor === preset.value" @click="setThemeColor(preset.value)">
+              <el-icon v-if="themeColor === preset.value" :size="13"><Check /></el-icon>
+            </button>
+          </div>
+          <input id="theme-color" type="color" aria-label="自定义主题色" title="自定义主题色" :value="themeColor" @input="setThemeColor($event.target.value)" />
+          <span class="theme-color-code">{{ themeColor.toUpperCase() }}</span>
+          <button type="button" class="settings-text-button" :disabled="themeColor === defaultThemeColor" @click="setThemeColor(defaultThemeColor)">恢复橙色</button>
+        </div>
       </div>
       <p class="appearance-note" role="status">{{ storageError || '外观即时生效，偏好保存在本机。' }}</p>
     </section>
@@ -57,6 +84,20 @@ const themes = [
 </template>
 
 <style scoped>
+.theme-color-row { margin-top: 14px; }
+.theme-color-row > .theme-color-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+.theme-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.theme-swatch { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--swatch); color: #101723; cursor: pointer; }
+.theme-swatch[aria-pressed='true'] { outline: 1px solid var(--ink); outline-offset: 2px; }
+.theme-color-controls input { width: 40px; height: 28px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-soft); cursor: pointer; }
+.theme-color-controls input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.theme-color-code { color: var(--slate); font: 11px monospace; }
+.theme-color-controls button:disabled { color: var(--muted); cursor: default; }
+:global(html[data-custom-accent] .settings-page .thumbnail-rail i) { background: var(--chosen-accent); }
+:global(html[data-custom-accent] .settings-page .theme-thumbnail .thumbnail-banner) {
+  background: color-mix(in srgb, var(--chosen-accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--chosen-accent) 36%, transparent);
+}
 .settings-page { max-width: 1040px; margin: 0 auto; }
 .settings-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }.settings-heading > div > span { font-size: 10px; color: var(--muted); letter-spacing: 1px; }.settings-heading h1 { margin: 7px 0 8px; font-size: 23px; font-weight: 600; }.settings-heading p { margin: 0; color: var(--slate); font-size: 11px; }.settings-save { font-size: 10px; color: var(--muted); }
 .settings-panel { padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }.settings-panel-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }.settings-section-icon { display: grid; place-items: center; width: 33px; height: 33px; flex-shrink: 0; border-radius: 9px; color: var(--accent-deep); background: var(--accent-soft); }.settings-panel-heading h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }.settings-panel-heading p { margin: 0; font-size: 10px; color: var(--muted); }.settings-section-tag { margin-left: auto; color: var(--muted); font-size: 9px; white-space: nowrap; }

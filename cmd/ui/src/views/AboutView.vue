@@ -2,6 +2,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { Connection, Document, InfoFilled, Monitor } from '@element-plus/icons-vue'
+import appIcon from '../../build/icons/128x128.png'
 
 const info = ref({ name: '', version: '', protocol: '', configPath: '' })
 
@@ -19,14 +20,7 @@ onMounted(async () => {
     </section>
 
     <section class="identity-band">
-      <div class="identity-mark" aria-hidden="true">
-        <svg viewBox="0 0 48 48" fill="none">
-          <path d="M24 5.5 39 11v10.8c0 9.7-5.8 16.8-15 21.2-9.2-4.4-15-11.5-15-21.2V11l15-5.5Z" fill="currentColor" opacity=".16" />
-          <path d="M24 8.5 36 13v8.7c0 7.9-4.4 13.8-12 17.6-7.6-3.8-12-9.7-12-17.6V13l12-4.5Z" stroke="currentColor" stroke-width="2.2" />
-          <path d="M16.5 24.5h6.1l4.4-6 4.5 5.8h.9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
-          <circle cx="16.5" cy="24.5" r="2.1" fill="currentColor" /><circle cx="27" cy="18.5" r="2.1" fill="currentColor" /><circle cx="32.4" cy="24.3" r="2.1" fill="currentColor" />
-        </svg>
-      </div>
+      <img class="identity-mark" :src="appIcon" alt="" width="64" height="64" />
       <div class="identity-copy"><span class="section-label">ClassAegis</span><h2>{{ info.name || 'ClassAegisService' }}</h2><p>校园内网一体化终端代理</p></div>
       <div class="identity-version"><span>当前版本</span><strong>{{ info.version || '0.1.0' }}</strong></div>
     </section>
@@ -63,8 +57,7 @@ onMounted(async () => {
 .about-heading h1 { margin: 7px 0 6px; font-size: 29px; line-height: 1.15; }
 .about-heading p { margin: 0; color: var(--muted); font-size: 13px; }
 .identity-band { display: flex; align-items: center; gap: 15px; min-height: 104px; margin-bottom: 15px; padding: 19px 22px; border: 1px solid var(--line); border-left: 4px solid var(--accent); background: var(--surface); box-shadow: var(--shadow); }
-.identity-mark { display: grid; place-items: center; width: 58px; height: 58px; flex: 0 0 58px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-deep); }
-.identity-mark svg { width: 43px; height: 43px; }
+.identity-mark { display: block; flex: 0 0 auto; }
 .identity-copy { display: grid; gap: 4px; }
 .identity-copy h2 { margin: 0; font-size: 19px; }
 .identity-copy p { margin: 0; color: var(--muted); font-size: 11px; }

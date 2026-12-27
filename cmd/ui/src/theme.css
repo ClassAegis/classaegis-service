@@ -39,7 +39,24 @@
   --el-color-primary: #b97720;
 }
 :root[data-theme='light'] .feature-primary { color: #fff; }
-:root[data-theme='light'] .rail-brand { background: #e6a345; color: #34281a; }
+:root[data-custom-accent] {
+  --accent: color-mix(in srgb, var(--chosen-accent) 43%, white);
+  --accent-deep: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --rail-active: color-mix(in srgb, var(--accent) 14%, var(--rail-bg));
+  --card-hover-line: color-mix(in srgb, var(--accent) 35%, var(--line));
+  --tools-intro-bg: linear-gradient(110deg, var(--rail-active), var(--card-bg));
+  --el-color-primary: var(--accent);
+  --el-color-primary-light-3: color-mix(in srgb, var(--accent) 70%, var(--surface));
+  --el-color-primary-light-5: color-mix(in srgb, var(--accent) 50%, var(--surface));
+  --el-color-primary-light-7: color-mix(in srgb, var(--accent) 30%, var(--surface));
+  --el-color-primary-light-8: color-mix(in srgb, var(--accent) 20%, var(--surface));
+  --el-color-primary-light-9: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  --el-color-primary-dark-2: color-mix(in srgb, var(--accent) 80%, black);
+}
+:root[data-custom-accent][data-theme='light'] {
+  --accent: color-mix(in srgb, var(--chosen-accent) 44%, black);
+}
 :root[data-theme='light'] .feature-art { opacity: .85; }
 :root[data-theme='light'] .feature-preview-dialog { --el-dialog-bg-color: var(--surface); --el-text-color-primary: var(--ink); --el-text-color-regular: var(--slate); border-color: var(--line); }
 :root[data-theme='light'] .tool-icon { color: var(--accent); }
