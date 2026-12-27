@@ -2,13 +2,22 @@
 package media
 
 import (
+	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
+
+//go:embed hardware.ps1
+var hardwareInventoryScript string
+
+//go:embed hardware_usage.ps1
+var hardwareUsageScript string
 
 // Ability exposes read-only device inventory. Capture and recording are kept
 // behind the desktop module because they require an interactive consent UI.
@@ -58,13 +67,43 @@ func (a *Ability) Handle(msgID string, msgType string, payload map[string]any, p
 	default:
 		return false, "E_UNSUPPORTED_TYPE", "unknown media command", nil
 	}
-	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script).Output()
+	detailed, _ := payload["hardware"].(bool)
+	detailed = msgType == "DEVICE_INFO" && detailed
+	usage, _ := payload["resourceUsage"].(bool)
+	usage = msgType == "DEVICE_INFO" && usage
+	timeout := 35 * time.Second
+	if usage {
+		script = hardwareUsageScript
+		timeout = 7 * time.Second
+		detailed = false
+	}
+	if detailed {
+		script = hardwareInventoryScript
+	}
+	if msgType == "DEVICE_INFO" || msgType == "AUDIO_LIST_DEVICES" {
+		script = "$ErrorActionPreference='Stop'; " + script
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "+script).Output()
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return false, "E_TIMEOUT", "Windows 硬件读取超时，请稍后重试。", nil
+		}
 		return false, "E_PLATFORM_UNSUPPORTED", fmt.Sprintf("Windows inventory failed: %v", err), nil
 	}
 	var result map[string]any
 	if err := json.Unmarshal(out, &result); err != nil {
 		return false, "E_FAILED", fmt.Sprintf("invalid inventory response: %v", err), nil
+	}
+	if detailed && result["computer"] == nil && result["os"] == nil {
+		cpu, _ := result["cpu"].([]any)
+		if len(cpu) == 0 {
+			return false, "E_FAILED", "Windows 未返回本机硬件信息，请检查 WMI 服务后重试。", nil
+		}
+	}
+	if detailed {
+		enrichHardware(result)
 	}
 	if msgType == "DISPLAY_EDID" {
 		items, _ := result["edid"].([]any)
