@@ -2,7 +2,12 @@
 package ability
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"github.com/ClassAegis/classaegis-service/internal/campus"
+	"github.com/ClassAegis/classaegis-service/internal/notification"
+	"sync"
+	"time"
 
 	"github.com/ClassAegis/classaegis-service/internal/platform"
 )
@@ -10,28 +15,47 @@ import (
 // desktopAbility is the built-in desktop capability module: the five M0
 // commands executed via the platform adapter.
 type desktopAbility struct {
-	p      platform.Platform
-	stream *streamPlayer
+	p          platform.Platform
+	stream     *streamPlayer
+	messages   *notification.Manager
+	configMu   sync.Mutex
+	campusRoot string
 }
 
 // NewDesktop returns the built-in desktop ability backed by a platform.
 func NewDesktop(p platform.Platform) Ability {
-	return &desktopAbility{p: p, stream: newStreamPlayer("")}
+	return NewDesktopWithMpv(p, "")
 }
 
 func NewDesktopWithMpv(p platform.Platform, mpvPath string) Ability {
-	return &desktopAbility{p: p, stream: newStreamPlayer(mpvPath)}
+	return NewDesktopWithBackend(p, mpvPath, notification.NewBackend())
+}
+
+// NewDesktopWithBackend allows platform renderers to share the same command,
+// persistence and lifecycle logic.
+func NewDesktopWithBackend(p platform.Platform, mpvPath string, backend notification.Backend) Ability {
+	return &desktopAbility{p: p, stream: newStreamPlayer(mpvPath), messages: notification.New(backend), campusRoot: campus.Root()}
 }
 
 func (d *desktopAbility) Name() string { return "desktop" }
 
 func (d *desktopAbility) Types() []string {
-	return []string{"LOCK_SCREEN", "UNLOCK_SCREEN", "SEND_MESSAGE", "SET_VOLUME", "REBOOT", "AUDIO_SET_VOLUME", "AUDIO_SET_MUTE", "AUDIO_VOICE_MESSAGE", "CAMERA_CAPTURE_START", "CAMERA_CAPTURE_STOP", "CAMERA_STATUS", "DISPLAY_SET_MODE", "APP_LAUNCH", "STREAM_START", "STREAM_STOP", "STREAM_STATUS"}
+	return []string{"LOCK_SCREEN", "UNLOCK_SCREEN", "SEND_MESSAGE", "MESSAGE_STATUS", "MESSAGE_CLOSE", "SET_VOLUME", "REBOOT", "SHUTDOWN", "PLAY_BELL", "PLAY_LISTENING_LOCAL", "SHOW_COUNTDOWN", "AUDIO_SET_VOLUME", "AUDIO_SET_MUTE", "AUDIO_VOICE_MESSAGE", "CAMERA_CAPTURE_START", "CAMERA_CAPTURE_STOP", "CAMERA_STATUS", "DISPLAY_SET_MODE", "APP_LAUNCH", "STREAM_START", "STREAM_STOP", "STREAM_STATUS", "CONFIGURATION_APPLY", "CONFIGURATION_STATUS"}
 }
 
 // Handle executes one of the five desktop commands via the platform.
 func (d *desktopAbility) Handle(msgId, msgType string, payload map[string]any, prog func(map[string]any)) (ok bool, code string, message string, result map[string]any) {
 	switch msgType {
+	case "PLAY_LISTENING_LOCAL":
+		return d.playListening(payload)
+	case "SHOW_COUNTDOWN":
+		display, err := countdownMessage(payload, time.Now())
+		if err != nil {
+			return false, "E_PARAM", err.Error(), nil
+		}
+		return d.Handle(msgId, "SEND_MESSAGE", display, prog)
+	case "CONFIGURATION_APPLY", "CONFIGURATION_STATUS":
+		return d.campusConfiguration(msgType, payload)
 	case "STREAM_START":
 		result, code, err := d.stream.start(payload)
 		if err != nil {
@@ -55,12 +79,42 @@ func (d *desktopAbility) Handle(msgId, msgType string, payload map[string]any, p
 			return false, "E_FAILED", err.Error(), nil
 		}
 	case "SEND_MESSAGE":
-		title := fieldStr(payload, "title")
-		body := fieldStr(payload, "body")
-		ttl := int(fieldInt(payload, "ttlSeconds", 10))
-		if err := d.p.Notify(title, body, ttl); err != nil {
+		// Payload belongs to this execution; don't change the signed map in place.
+		copyPayload := make(map[string]any, len(payload))
+		for key, value := range payload {
+			copyPayload[key] = value
+		}
+		payload = copyPayload
+		if err := d.messagePolicy(payload); err != nil {
+			return false, err.Error(), "notification blocked by expiry or policy", nil
+		}
+		spec, err := notification.Parse(payload)
+		if err != nil {
+			return false, "E_PARAM", err.Error(), nil
+		}
+		if spec.Mode != "toast" {
+			item, err := d.messages.ShowObserved(msgId, spec, d.messageObserver(msgId, payload))
+			if err != nil {
+				return false, "E_FAILED", err.Error(), nil
+			}
+			return true, "", "", map[string]any{"notification": item, "delivery": "displayed", "readConfirmed": false}
+		}
+		if err := d.p.Notify(spec.Title, spec.Body, spec.TTLSeconds); err != nil {
 			return false, "E_PLATFORM_UNSUPPORTED", err.Error(), nil
 		}
+		return true, "", "", map[string]any{"delivery": "submitted_to_windows", "readConfirmed": false}
+	case "MESSAGE_STATUS":
+		return true, "", "", map[string]any{"items": d.messages.List()}
+	case "MESSAGE_CLOSE":
+		id := fieldStr(payload, "id")
+		if id == "" {
+			return false, "E_PARAM", "id is required", nil
+		}
+		item, err := d.messages.Close(id)
+		if err != nil {
+			return false, "E_FAILED", err.Error(), nil
+		}
+		return true, "", "", map[string]any{"notification": item}
 	case "SET_VOLUME":
 		vol := int(fieldInt(payload, "volume", 50))
 		if err := d.p.SetVolume(vol); err != nil {
@@ -130,6 +184,47 @@ func (d *desktopAbility) Handle(msgId, msgType string, payload map[string]any, p
 	case "REBOOT":
 		if err := d.p.Reboot(); err != nil {
 			return false, "E_PLATFORM_UNSUPPORTED", err.Error(), nil
+		}
+	case "SHUTDOWN":
+		p, ok := d.p.(interface{ Shutdown() error })
+		if !ok {
+			return false, "E_PLATFORM_UNSUPPORTED", "shutdown unavailable", nil
+		}
+		if err := p.Shutdown(); err != nil {
+			return false, "E_FAILED", err.Error(), nil
+		}
+	case "PLAY_BELL":
+		if fieldInt(payload, "expiresAt", 0) <= time.Now().UnixMilli() {
+			return false, "E_EXPIRED", "bell deadline passed", nil
+		}
+		p, ok := d.p.(interface{ PlayBell(int) error })
+		if !ok {
+			return false, "E_PLATFORM_UNSUPPORTED", "bell unavailable", nil
+		}
+		loops := fieldInt(payload, "loops", 0)
+		if loops < 1 || loops > 10 {
+			return false, "E_PARAM", "loops must be between 1 and 10", nil
+		}
+		if value, exists := payload["wav"]; exists {
+			wav, ok := value.(string)
+			if !ok || len(wav) > 32768 {
+				return false, "E_PARAM", "invalid bell audio", nil
+			}
+			data, err := base64.StdEncoding.DecodeString(wav)
+			if err != nil || len(data) < 44 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
+				return false, "E_PARAM", "invalid bell audio", nil
+			}
+			player, ok := d.p.(interface{ PlayBellWAV([]byte, int) error })
+			if !ok {
+				return false, "E_PLATFORM_UNSUPPORTED", "custom bell unavailable", nil
+			}
+			if err := player.PlayBellWAV(data, int(loops)); err != nil {
+				return false, "E_FAILED", err.Error(), nil
+			}
+			return true, "", "", nil
+		}
+		if err := p.PlayBell(int(loops)); err != nil {
+			return false, "E_FAILED", err.Error(), nil
 		}
 	}
 	return true, "", "", nil
