@@ -3,6 +3,7 @@ package core
 
 import (
 	"encoding/json"
+	"github.com/ClassAegis/classaegis-service/internal/platform"
 	"log"
 	"os"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 )
 
 // SeenSet persists processed msgIds for idempotency across restarts.
-// Stored as JSON array in %ProgramData%\oneclassmesh\seen.json, capped.
+// Stored as JSON array in %ProgramData%\classaegis\seen.json, capped.
 type SeenSet struct {
 	mu   sync.Mutex
 	path string
@@ -19,11 +20,8 @@ type SeenSet struct {
 }
 
 func NewSeenSet(maxEntries int) (*SeenSet, error) {
-	base := os.Getenv("ProgramData")
-	if base == "" {
-		base = "."
-	}
-	dir := filepath.Join(base, "oneclassmesh")
+
+	dir := platform.DataDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}

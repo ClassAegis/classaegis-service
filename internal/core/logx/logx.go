@@ -3,6 +3,7 @@ package logx
 
 import (
 	"fmt"
+	"github.com/ClassAegis/classaegis-service/internal/platform"
 	"io"
 	"log"
 	"os"
@@ -25,14 +26,11 @@ type rotator struct {
 }
 
 // Setup switches the standard logger to file+stdout with size rotation.
-// Files land in %ProgramData%\oneclassmesh\logs\<name>.log — the data source
+// Files land in %ProgramData%\classaegis\logs\<name>.log — the data source
 // for the display app log page.
 func Setup(name string) error {
-	base := os.Getenv("ProgramData")
-	if base == "" {
-		base = "."
-	}
-	dir := filepath.Join(base, "oneclassmesh", "logs")
+
+	dir := filepath.Join(platform.DataDir(), "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

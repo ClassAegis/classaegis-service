@@ -10,6 +10,7 @@ package audit
 import (
 	"encoding/json"
 	"errors"
+	"github.com/ClassAegis/classaegis-service/internal/platform"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,7 +18,7 @@ import (
 
 // Options configures the audit ability; zero values apply defaults.
 type Options struct {
-	WorkDir    string // temp copies live here; 0 = ProgramData\oneclassmesh\audit\work
+	WorkDir    string // temp copies live here; 0 = ProgramData\ClassAegis\audit\work
 	MaxRecords int    // per-source result cap; 0 = 200, max 1000
 }
 
@@ -43,11 +44,8 @@ type record struct {
 // New creates the engine.
 func New(opts Options) *Engine {
 	if opts.WorkDir == "" {
-		base := os.Getenv("ProgramData")
-		if base == "" {
-			base = "."
-		}
-		opts.WorkDir = filepath.Join(base, "oneclassmesh", "audit", "work")
+
+		opts.WorkDir = filepath.Join(platform.DataDir(), "audit", "work")
 	}
 	if opts.MaxRecords <= 0 {
 		opts.MaxRecords = 200

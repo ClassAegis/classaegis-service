@@ -3,8 +3,8 @@ package popup
 
 import (
 	"encoding/json"
+	"github.com/ClassAegis/classaegis-service/internal/platform"
 	"log"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -93,11 +93,8 @@ func NewWithSource(opts Options, src WindowSource) *Engine {
 }
 
 func dataDir() string {
-	base := os.Getenv("ProgramData")
-	if base == "" {
-		base = "."
-	}
-	return filepath.Join(base, "oneclassmesh", "popup")
+
+	return filepath.Join(platform.DataDir(), "popup")
 }
 
 // Name implements ability.Ability.
@@ -222,7 +219,7 @@ var systemProcesses = []string{
 	"shellexperiencehost.exe", "startmenuexperiencehost.exe",
 }
 
-// selfProcesses: OneClassMesh agent family.
+// selfProcesses: ClassAegis agent family.
 var selfProcesses = []string{
 	"launcher.exe", "core.exe", "ability.exe", "agent.exe", "ocmctl.exe",
 	"ClassAegisLauncher.exe", "ClassAegisCore.exe", "ClassAegisAbility.exe", "ClassAegisDebug.exe", "ClassAegisCtl.exe", "ClassAegisService.exe",

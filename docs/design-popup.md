@@ -65,7 +65,7 @@ whitelist[]}`,单条 `{process, title, class, action, note}`。
 
 ## 6. 配置(conf/config.toml [popup] 段)
 
-enabled(默认 true)/ rules_path(默认 %ProgramData%\oneclassmesh\popup\rules.json)
+enabled(默认 true)/ rules_path(默认 %ProgramData%\ClassAegis\popup\rules.json)
 / interval_ms(默认 1000)/ action(默认 close)/ max_events(默认 500)。
 种子规则样例:conf/popup-rules.example.json(含联调用测试规则)。
 
