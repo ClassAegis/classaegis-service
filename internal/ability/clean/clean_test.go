@@ -9,6 +9,33 @@ import (
 	"time"
 )
 
+func TestBrowserProfilesAndScanValidation(t *testing.T) {
+	root := t.TempDir()
+	useTestEnv(t, map[string]string{"LOCALAPPDATA": root})
+	eng, _ := newTestEngine(t, -1)
+	profile := filepath.Join(root, "Google", "Chrome", "User Data", "Profile 2")
+	cache := filepath.Join(profile, "Code Cache", "compiled")
+	cookie := filepath.Join(profile, "Network", "Cookies")
+	writeJunk(t, cache, 20, 0)
+	writeJunk(t, cookie, 40, 0)
+	categories := []any{"browser_cache"}
+	ok, _, _, scan := eng.Handle("scan", "CLEAN_SCAN", map[string]any{"categories": categories}, nil)
+	if !ok || scan["totalFiles"] != int64(1) || scan["totalBytes"] != int64(20) {
+		t.Fatalf("scan should find only the browser cache: %v", scan)
+	}
+	ok, code, _, _ := eng.Handle("old", "CLEAN_RUN", map[string]any{"categories": categories, "scanId": "expired"}, nil)
+	if ok || code != "E_PARAM" {
+		t.Fatalf("expired scan should be rejected: %v %s", ok, code)
+	}
+	ok, _, _, result := eng.Handle("clean", "CLEAN_RUN", map[string]any{"categories": categories, "scanId": scan["scanId"]}, nil)
+	if !ok || result["deletedFiles"] != int64(1) {
+		t.Fatalf("cleanup should delete the one eligible file: %v", result)
+	}
+	if _, err := os.Stat(cookie); err != nil {
+		t.Fatalf("cookies must be preserved: %v", err)
+	}
+}
+
 // fakeRecycler records empty calls; query is scripted per drive.
 type fakeRecycler struct {
 	files    map[string]int64

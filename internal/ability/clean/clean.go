@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"log"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -45,8 +44,8 @@ type cleanRun struct {
 	started time.Time
 	running atomic.Bool
 
-	totalSeen     atomic.Int64
 	processed     atomic.Int64
+	percent       atomic.Int64
 	bytesFound    atomic.Int64
 	deletedFiles  atomic.Int64
 	deletedBytes  atomic.Int64
@@ -54,9 +53,10 @@ type cleanRun struct {
 	skippedErrors atomic.Int64
 
 	// guarded by run.mu (single-threaded walk, but result building reads)
-	mu       sync.Mutex
-	items    []junkItem
-	catStats map[string]*catStat
+	mu           sync.Mutex
+	items        []junkItem
+	findingCount int
+	catStats     map[string]*catStat
 
 	// progress throttle state
 	pmu         sync.Mutex
@@ -96,7 +96,7 @@ func New(opts Options) *Engine {
 	} else if opts.MinAgeHours > 0 {
 		minAge = time.Duration(opts.MinAgeHours) * time.Hour
 	}
-	defs := defaultCategories(minAge)
+	defs := append(defaultCategories(minAge), extraCategories()...)
 	cats, msg := resolveCategories(defs, opts.EnableCategories, opts.DisableCategories, nil)
 	if msg != "" {
 		log.Printf("[clean] config category error: %s; using defaults", msg)
@@ -142,8 +142,17 @@ func (e *Engine) Handle(msgId, msgType string, payload map[string]any, prog func
 // parseCategories validates the payload category subset against e.cats.
 func (e *Engine) parseCategories(payload map[string]any) ([]Category, bool, string) {
 	raw, ok := payload["categories"].([]any)
-	if !ok || len(raw) == 0 {
-		return e.cats, false, ""
+	if !ok && payload["categories"] != nil {
+		return nil, false, "categories must be an array"
+	}
+	if len(raw) == 0 {
+		var defaults []Category
+		for _, cat := range e.cats {
+			if !cat.Explicit {
+				defaults = append(defaults, cat)
+			}
+		}
+		return defaults, false, ""
 	}
 	var ids []string
 	for _, v := range raw {
@@ -158,12 +167,16 @@ func (e *Engine) parseCategories(payload map[string]any) ([]Category, bool, stri
 		byID[c.ID] = c
 	}
 	var out []Category
+	seen := map[string]bool{}
 	for _, id := range ids {
 		c, ok := byID[id]
 		if !ok {
 			return nil, false, "unknown or not-enabled category: " + id
 		}
-		out = append(out, c)
+		if !seen[id] {
+			out = append(out, c)
+			seen[id] = true
+		}
 	}
 	return out, true, ""
 }
@@ -202,7 +215,23 @@ func (e *Engine) handleStatus() (bool, string, string, map[string]any) {
 		"running":  running,
 		"lastScan": lastScan,
 		"lastRun":  lastRun,
+		"catalog":  e.catalog(),
 	}
+}
+
+func (e *Engine) catalog() []map[string]any {
+	legacyGroups := map[string]string{"temp": "临时文件", "recycle_bin": "回收站", "windows_update": "系统缓存",
+		"browser_cache": "浏览器缓存", "wer": "诊断文件", "d3dscache": "系统缓存", "thumbcache": "系统缓存", "windows_old": "旧系统安装"}
+	items := make([]map[string]any, 0, len(e.cats))
+	for _, cat := range e.cats {
+		group := cat.Group
+		if group == "" {
+			group = legacyGroups[cat.ID]
+		}
+		recommended := cat.Recommended || (!cat.Explicit && cat.ID != "recycle_bin" && cat.ID != "windows_old" && cat.ID != "windows_update")
+		items = append(items, map[string]any{"id": cat.ID, "name": cat.Name, "group": group, "recommended": recommended})
+	}
+	return items
 }
 
 // execute validates the payload, registers the run and performs the pass
@@ -216,6 +245,12 @@ func (e *Engine) execute(msgId, mode string, payload map[string]any, prog func(m
 	if e.run != nil && e.run.running.Load() {
 		e.mu.Unlock()
 		return false, "E_SCAN_RUNNING", "a scan or clean is already running", nil
+	}
+	if scanID, _ := payload["scanId"].(string); mode == "run" && scanID != "" {
+		if !e.matchesScan(scanID, cats) {
+			e.mu.Unlock()
+			return false, "E_PARAM", "扫描结果已失效，请重新扫描。", nil
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &cleanRun{
@@ -244,6 +279,22 @@ func (e *Engine) execute(msgId, mode string, payload map[string]any, prog func(m
 	return ok, code, message, result
 }
 
+func (e *Engine) matchesScan(scanID string, cats []Category) bool {
+	if e.lastScan["scanId"] != scanID || e.lastScan["cancelled"] == true {
+		return false
+	}
+	items, _ := e.lastScan["categories"].([]map[string]any)
+	if len(items) != len(cats) {
+		return false
+	}
+	for i, item := range items {
+		if item["id"] != cats[i].ID {
+			return false
+		}
+	}
+	return true
+}
+
 // runPass walks every category (recycle via shell API, others via WalkDir).
 func (e *Engine) runPass(run *cleanRun, cats []Category, mode string, prog func(map[string]any)) (map[string]any, bool, string, string) {
 	start := time.Now()
@@ -253,7 +304,7 @@ func (e *Engine) runPass(run *cleanRun, cats []Category, mode string, prog func(
 	}
 	log.Printf("[clean] %s %s started: categories=%v", mode, run.id, idsList)
 
-	for _, cat := range cats {
+	for index, cat := range cats {
 		if run.ctx.Err() != nil {
 			break
 		}
@@ -261,6 +312,10 @@ func (e *Engine) runPass(run *cleanRun, cats []Category, mode string, prog func(
 			e.handleRecycle(run, cat, mode, prog)
 		} else {
 			e.walkCategory(run, cat, mode, prog)
+		}
+		if run.ctx.Err() == nil {
+			run.percent.Store(int64((index + 1) * 100 / len(cats)))
+			e.maybeProgress(run, prog)
 		}
 	}
 	cancelled := run.ctx.Err() != nil
@@ -279,22 +334,18 @@ func (e *Engine) runPass(run *cleanRun, cats []Category, mode string, prog func(
 // mode) deleting junk files in place.
 func (e *Engine) walkCategory(run *cleanRun, cat Category, mode string, prog func(map[string]any)) {
 	seenRoots := map[string]bool{}
-	for _, tpl := range cat.Roots {
+	for _, root := range categoryRoots(cat) {
 		if run.ctx.Err() != nil {
 			return
 		}
-		root := expandEnv(tpl)
-		if root == "" {
+		if root == "" || e.excluded(root) || !safeDirectory(root) {
 			continue
 		}
-		key := strings.ToLower(root)
+		key := strings.ToLower(filepath.Clean(root))
 		if seenRoots[key] {
 			continue // %TEMP% and %TMP% are usually the same path
 		}
 		seenRoots[key] = true
-		if info, err := os.Stat(root); err != nil || !info.IsDir() {
-			continue // root missing or not a directory: normal (e.g. no Chrome)
-		}
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if run.ctx.Err() != nil {
 				return fs.SkipAll
@@ -310,6 +361,10 @@ func (e *Engine) walkCategory(run *cleanRun, cat Category, mode string, prog fun
 				if path != root && e.excluded(path) {
 					return fs.SkipDir
 				}
+				info, err := d.Info()
+				if err != nil || isLinked(path, info) {
+					return fs.SkipDir
+				}
 				return nil
 			}
 			if !d.Type().IsRegular() {
@@ -318,6 +373,9 @@ func (e *Engine) walkCategory(run *cleanRun, cat Category, mode string, prog fun
 			info, err := d.Info()
 			if err != nil {
 				run.skippedErrors.Add(1)
+				return nil
+			}
+			if isLinked(path, info) {
 				return nil
 			}
 			if cat.MinAge > 0 && time.Since(info.ModTime()) < cat.MinAge {
@@ -330,14 +388,13 @@ func (e *Engine) walkCategory(run *cleanRun, cat Category, mode string, prog fun
 				return nil
 			}
 			size := info.Size()
-			run.totalSeen.Add(1)
 			run.bytesFound.Add(size)
 			st := run.statFor(cat.ID)
 			st.Files++
 			st.Bytes += size
 
 			if mode == "run" {
-				if err := os.Remove(path); err != nil {
+				if err := removeJunk(path, info); err != nil {
 					st.FailedFiles++
 					run.failedFiles.Add(1)
 				} else {
@@ -348,8 +405,8 @@ func (e *Engine) walkCategory(run *cleanRun, cat Category, mode string, prog fun
 				}
 			}
 			run.mu.Lock()
-			if len(run.items) < maxDisplayItems {
-				run.items = append(run.items, junkItem{Path: path, Category: cat.ID, Size: size})
+			if mode == "scan" {
+				run.addFinding(junkItem{Path: path, Category: cat.ID, Size: size})
 			}
 			run.mu.Unlock()
 			run.processed.Add(1)
@@ -377,7 +434,6 @@ func (e *Engine) handleRecycle(run *cleanRun, cat Category, mode string, prog fu
 		st := run.statFor(cat.ID)
 		st.Files += files
 		st.Bytes += bytes
-		run.totalSeen.Add(files)
 		run.bytesFound.Add(bytes)
 		run.processed.Add(files)
 		if mode == "run" {
@@ -434,7 +490,7 @@ func (e *Engine) buildSummary(run *cleanRun, cats []Category, mode string, cance
 		run.mu.Unlock()
 		sort.Slice(items, func(i, j int) bool { return items[i].Size > items[j].Size })
 		const topN = 100
-		truncated := len(items) > topN
+		truncated := run.findingCount > topN
 		if truncated {
 			items = items[:topN]
 		}
@@ -449,9 +505,9 @@ func (e *Engine) maybeProgress(run *cleanRun, prog func(map[string]any)) {
 	if prog == nil {
 		return
 	}
-	percent := int(run.processed.Load() * 100 / max64(run.totalSeen.Load(), 1))
+	percent := int(run.percent.Load())
 	run.pmu.Lock()
-	due := percent-run.lastPercent >= 3 || time.Since(run.lastEmit) >= 5*time.Second
+	due := percent-run.lastPercent >= 3 || (percent == 100 && run.lastPercent != 100) || time.Since(run.lastEmit) >= 5*time.Second
 	if due {
 		run.lastPercent = percent
 		run.lastEmit = time.Now()
@@ -468,13 +524,6 @@ func (e *Engine) maybeProgress(run *cleanRun, prog func(map[string]any)) {
 			"deletedBytes": run.deletedBytes.Load(),
 		})
 	}
-}
-
-func max64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // excluded reports whether path falls under a configured exclusion prefix.
@@ -511,7 +560,20 @@ func newRunID() string {
 	return "clean-" + time.Now().UTC().Format("20060102T150405") + "-" + hex.EncodeToString(b)
 }
 
-const maxDisplayItems = 1000
+const maxDisplayItems = 100
+
+func (r *cleanRun) addFinding(item junkItem) {
+	r.findingCount++
+	pos := sort.Search(len(r.items), func(i int) bool { return r.items[i].Size < item.Size })
+	if pos >= maxDisplayItems {
+		return
+	}
+	if len(r.items) < maxDisplayItems {
+		r.items = append(r.items, junkItem{})
+	}
+	copy(r.items[pos+1:], r.items[pos:])
+	r.items[pos] = item
+}
 
 // statFor returns (creating if needed) the per-category accumulator.
 func (r *cleanRun) statFor(id string) *catStat {
