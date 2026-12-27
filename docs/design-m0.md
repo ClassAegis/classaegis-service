@@ -103,7 +103,7 @@ M0 手动录入模式(服务端激活接口 M0 后半段接入);真实激活 = �
 ```
 cmd/down JSON
 → parse 失败:丢弃+log
-→ msgId 已见:静默丢弃(去重集持久化于 %ProgramData%\oneclassmesh\seen.json)
+→ msgId 已见:静默丢弃(去重集持久化于 %ProgramData%\ClassAegis\seen.json)
 → HMAC 验签失败:回执 FAILED E_BAD_SIG,不执行
 → 回执 EXECUTING
 → execute(type, payload)

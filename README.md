@@ -15,6 +15,8 @@
 | `ClassAegisAbility.exe` | 本地业务能力宿主 |
 | `ClassAegisCtl.exe` | 联调命令行工具 |
 | `ClassAegisDebug.exe` | all-in-one 调试模式 |
+| `ClassAegisScreen.exe` | 按需启动、经本机确认的限时屏幕预览 |
+| `mpv.exe` | RTMP/RTP 播放接收端，含 FFmpeg 解码依赖 |
 
 | 进程 | 内容 |
 |---|---|
@@ -53,13 +55,12 @@
 | `conf/` | 配置样例 + 签名库/拦截规则种子样例 |
 | `docs/` | 设计文档 |
 
+## 许可证与社区治理
+
+ClassAegis 自身代码和原创文档采用 [GNU Affero General Public License version 3](LICENSE)。安全漏洞、贡献流程和行为准则见 [SECURITY.md](SECURITY.md)、[CONTRIBUTING.md](CONTRIBUTING.md) 和 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。第三方组件继续遵循各自许可证，详见 [第三方声明](cmd/ui/build/THIRD-PARTY-NOTICES.txt)。
+
 ## 开发
 
 - Go 1.23；构建:`go build ./...`;测试:`go test ./...`
 - 联调:`cmd/ocmctl` + EMQX Windows 免安装版
-- Service 安装包:`cmd/ui` 下执行 `npm run dist`，使用 Tauri NSIS 安装向导。安装包会同时包含 `bin` 下的 Core、Ability、Launcher、Ctl、Debug 和 `conf` 配置样例。
-
-
-## 许可证与社区规则
-
-本项目原创代码与文档采用 [AGPL-3.0-only](LICENSE)。第三方材料保留原许可。参见 [安全策略](SECURITY.md)、[贡献指南](CONTRIBUTING.md) 和 [行为准则](CODE_OF_CONDUCT.md)。
+- Service 完整安装包：按 [安装包说明](docs/installer.md) 准备 mpv 分发目录，在 `cmd/ui` 下执行 `npm run dist`。NSIS 包含当前 UI、Core、Ability、Launcher、Ctl、Debug、Screen、mpv、配置与规则样例、许可证和 WebView2 离线运行依赖。
