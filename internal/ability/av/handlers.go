@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strings"
 	"time"
 )
 
@@ -76,7 +77,7 @@ func (e *Engine) handleStatus() (bool, string, string, map[string]any) {
 	return true, "", "", map[string]any{
 		"scanning":   scanState != nil,
 		"scan":       scanState,
-		"db":         dbInfo(e.db.Load()),
+		"db":         e.databaseStatus(),
 		"quarantine": map[string]any{"dir": e.quarantine.Dir(), "count": len(items)},
 	}
 }
@@ -96,29 +97,49 @@ func dbInfo(db *SignatureDB) map[string]any {
 	}
 }
 
-// handleDBInfo returns the loaded signature DB summary.
-func (e *Engine) handleDBInfo() (bool, string, string, map[string]any) {
-	return true, "", "", dbInfo(e.db.Load())
+func (e *Engine) databaseStatus() map[string]any {
+	version, err := e.client.request(context.Background(), "VERSION", nil)
+	status := map[string]any{"loaded": false, "mode": e.opts.UpdateMode, "deployment": e.opts.Deployment, "maxFileSizeMB": e.opts.MaxFileSizeMB}
+	if err != nil || !strings.HasPrefix(version, "ClamAV ") {
+		status["reason"] = "ClamAV 服务不可用，请检查病毒库与服务日志"
+		return status
+	}
+	status["loaded"] = true
+	status["version"] = version
+	return status
 }
-
-// handleDBUpdate replaces the signature DB from a local file. The ability
-// process has no network access, so the DB file must already be on disk
-// (e.g. delivered by FILE_PUSH in M1, or updated by an administrator).
-// The in-memory DB is only replaced after the new file validates.
+func (e *Engine) handleDBInfo() (bool, string, string, map[string]any) {
+	return true, "", "", e.databaseStatus()
+}
 func (e *Engine) handleDBUpdate(payload map[string]any) (bool, string, string, map[string]any) {
 	path := str(payload, "path")
 	if path == "" {
-		return false, "E_PARAM", "path is required", nil
+		var err error
+		switch str(payload, "action") {
+		case "reload":
+			err = e.reload(context.Background())
+		case "update":
+			err = e.update()
+		default:
+			return false, "E_PARAM", "请选择更新或重载", nil
+		}
+		if err != nil {
+			return false, "E_AV_UPDATE", err.Error(), nil
+		}
+		return true, "", "", map[string]any{"action": "已请求重载，请稍后刷新版本"}
+	}
+	if e.dbPath == "" {
+		return false, "E_PARAM", "未启用附加规则", nil
 	}
 	db, err := LoadSignatureDB(path)
 	if err != nil {
 		log.Printf("[av] db update rejected: %v", err)
 		return false, "E_DB_FORMAT", "invalid signature db: " + err.Error(), nil
 	}
-	e.db.Store(db)
 	if err := db.Save(e.dbPath); err != nil {
-		log.Printf("[av] db update persisted in memory but failed to save: %v", err)
+		return false, "E_FAILED", err.Error(), nil
 	}
+	e.db.Store(db)
 	log.Printf("[av] signature db updated from %s: version=%d hashes=%d patterns=%d", path, db.Version, len(db.Hashes), len(db.Patterns))
 	return true, "", "", dbInfo(db)
 }
@@ -169,4 +190,13 @@ func (e *Engine) handleQuarantineDelete(payload map[string]any) (bool, string, s
 		return false, "E_FAILED", err.Error(), nil
 	}
 	return true, "", "", map[string]any{"deleted": it.ID}
+}
+
+func (e *Engine) Unavailable() map[string]string {
+	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	defer cancel()
+	if e.client.ping(ctx) != nil {
+		return map[string]string{"AV_SCAN": "ClamAV 未就绪，请检查病毒库和服务状态"}
+	}
+	return nil
 }

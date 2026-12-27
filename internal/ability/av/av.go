@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Package av implements the local antivirus engine ability (本地杀毒引擎):
-// hash + pattern signature scanning of local files, double-extension
-// heuristics, a quarantine store, and throttled progress reporting. The
-// process is loopback-only; signature updates arrive as local files
-// (network push goes through core in a later milestone).
+// Package av scans local files via clamd.
 package av
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/ClassAegis/classaegis-service/internal/platform"
 	"log"
 	"os"
 	"path/filepath"
@@ -20,18 +18,29 @@ import (
 
 // Options configures the av ability; zero values apply defaults.
 type Options struct {
-	DbPath           string   // signature DB JSON file
-	QuarantineDir    string   // quarantine store directory
-	Threads          int      // hashing goroutines; 0 = auto
-	MaxFileSizeMB    int      // files above are skipped; 0 = 512
-	Exclusions       []string // path prefixes to skip
-	EnableHeuristics bool     // double-extension heuristic
-	DefaultOnDetect  string   // "report" | "quarantine"; empty = quarantine
+	DbPath                       string // signature DB JSON file
+	QuarantineDir                string // quarantine store directory
+	Threads                      int
+	MaxFileSizeMB                int
+	Deployment                   string
+	Address                      string
+	Socket                       string
+	UpdateMode                   string
+	PrivateMirror                string
+	DatabaseDir                  string
+	BinaryDir                    string
+	SharedPaths, AllowRemote     bool
+	QueueSeconds, TimeoutSeconds int
+	Exclusions                   []string // path prefixes to skip
+	EnableHeuristics             bool     // double-extension heuristic
+	DefaultOnDetect              string   // legacy option, always quarantines
 }
 
 // Engine is the local antivirus engine ability.
 type Engine struct {
 	opts       Options
+	client     *client
+	manager    *manager
 	dbPath     string
 	db         atomic.Pointer[SignatureDB]
 	quarantine *Quarantine
@@ -40,49 +49,63 @@ type Engine struct {
 	scan *scanRun   // current scan; nil when idle
 }
 
-// New creates the engine, applies defaults, loads the signature DB (an
-// unreadable DB degrades to an empty one — scanning and heuristics still
-// work) and prepares the quarantine store.
 func New(opts Options) *Engine {
-	if opts.DbPath == "" {
-		opts.DbPath = filepath.Join(programDataDir(), "signatures.json")
+	if opts.Deployment == "" {
+		opts.Deployment = "service"
+	}
+	if opts.Deployment == "embedded" && opts.Address == "" && opts.Socket == "" && runtime.GOOS != "windows" {
+		opts.Socket = filepath.Join(programDataDir(), "clamd.sock")
+	}
+	if opts.Address == "" {
+		opts.Address = "127.0.0.1:3310"
+	}
+	if opts.UpdateMode == "" {
+		opts.UpdateMode = "offline"
+	}
+	if opts.DatabaseDir == "" {
+		opts.DatabaseDir = filepath.Join(programDataDir(), "database")
 	}
 	if opts.QuarantineDir == "" {
 		opts.QuarantineDir = filepath.Join(programDataDir(), "quarantine")
 	}
-	if opts.MaxFileSizeMB <= 0 {
-		opts.MaxFileSizeMB = 512
+	if opts.MaxFileSizeMB <= 0 || opts.MaxFileSizeMB > 2047 {
+		opts.MaxFileSizeMB = 1536
 	}
-	if opts.DefaultOnDetect != "report" && opts.DefaultOnDetect != "quarantine" {
-		opts.DefaultOnDetect = "quarantine"
+	if opts.Threads <= 0 || opts.Threads > 4 {
+		opts.Threads = 2
 	}
-	if opts.Threads <= 0 {
-		opts.Threads = runtime.NumCPU()
-		if opts.Threads > 8 {
-			opts.Threads = 8
+	if opts.QueueSeconds <= 0 {
+		opts.QueueSeconds = 3
+	}
+	if opts.TimeoutSeconds <= 0 {
+		opts.TimeoutSeconds = 600
+	}
+	opts.DefaultOnDetect = "quarantine"
+	if dir, err := filepath.Abs(opts.QuarantineDir); err == nil {
+		opts.QuarantineDir = dir
+	}
+	if dir, err := filepath.Abs(opts.DatabaseDir); err == nil {
+		opts.DatabaseDir = dir
+	}
+	opts.Exclusions = append(opts.Exclusions, programDataDir(), opts.QuarantineDir, opts.DatabaseDir, filepath.Join(platform.DataDir(), "logs"))
+	e := &Engine{opts: opts, client: newClient(opts), quarantine: NewQuarantine(opts.QuarantineDir), dbPath: opts.DbPath}
+	if opts.Deployment != "embedded" && opts.Deployment != "service" && opts.Deployment != "sidecar" {
+		e.client.invalid = errors.New("未知 clamd 部署模式")
+	}
+	if opts.DbPath != "" {
+		db, err := LoadSignatureDB(opts.DbPath)
+		if err != nil {
+			log.Printf("[av] optional supplemental rules: %v", err)
+		} else {
+			e.db.Store(db)
 		}
-	}
-	// self-protection: never scan our own ProgramData tree (quarantine store,
-	// signature DB, logs would recurse / deadlock the store)
-	opts.Exclusions = append(opts.Exclusions, programDataDir(), opts.QuarantineDir)
-	e := &Engine{dbPath: opts.DbPath, opts: opts, quarantine: NewQuarantine(opts.QuarantineDir)}
-	if db, err := LoadSignatureDB(opts.DbPath); err != nil {
-		log.Printf("[av] signature db not loaded (%v); running with empty db", err)
-		e.db.Store(EmptySignatureDB())
-	} else {
-		e.db.Store(db)
-		log.Printf("[av] signature db loaded: version=%d hashes=%d patterns=%d",
-			db.Version, len(db.Hashes), len(db.Patterns))
 	}
 	return e
 }
 
 func programDataDir() string {
-	base := os.Getenv("ProgramData")
-	if base == "" {
-		base = "."
-	}
-	return filepath.Join(base, "oneclassmesh", "av")
+
+	return filepath.Join(platform.DataDir(), "av")
 }
 
 // Name implements ability.Ability.
@@ -100,6 +123,9 @@ func (e *Engine) Types() []string {
 // Handle routes one AV command. Long operations (scan) run synchronously;
 // progress goes through prog (core turns it into PROGRESS receipts).
 func (e *Engine) Handle(msgId, msgType string, payload map[string]any, prog func(map[string]any)) (bool, string, string, map[string]any) {
+	if (msgType == "AV_QUARANTINE_RESTORE" || msgType == "AV_QUARANTINE_DELETE" || msgType == "AV_DB_UPDATE") && payload["confirmed"] != true {
+		return false, "E_CONFIRM_REQUIRED", "请先确认操作", nil
+	}
 	switch msgType {
 	case "AV_SCAN":
 		return e.handleScan(msgId, payload, prog)
@@ -149,6 +175,7 @@ type scanRun struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	started       time.Time
+	backendDown   atomic.Bool
 	running       atomic.Bool
 	totalSeen     atomic.Int64 // files discovered so far
 	processed     atomic.Int64
@@ -198,7 +225,7 @@ func parseScanPayload(payload map[string]any, defOnDetect string) (scanOptions, 
 	if onDetect != "report" && onDetect != "quarantine" {
 		return scanOptions{}, "on_detect must be report|quarantine"
 	}
-	opts := scanOptions{mode: mode, onDetect: onDetect}
+	opts := scanOptions{mode: mode, onDetect: "quarantine"}
 	switch mode {
 	case "quick":
 		opts.roots = quickScanRoots()
@@ -225,11 +252,15 @@ func parseScanPayload(payload map[string]any, defOnDetect string) (scanOptions, 
 // quickScanRoots: user temp, downloads, desktop (常见感染面).
 func quickScanRoots() []string {
 	var roots []string
+	seen := map[string]bool{}
 	for _, env := range []string{"TEMP", "TMP", "USERPROFILE"} {
 		if v := os.Getenv(env); v != "" {
 			switch env {
 			case "TEMP", "TMP":
-				roots = append(roots, v)
+				if !seen[v] {
+					roots = append(roots, v)
+					seen[v] = true
+				}
 			case "USERPROFILE":
 				for _, sub := range []string{"Downloads", "Desktop"} {
 					roots = append(roots, filepath.Join(v, sub))

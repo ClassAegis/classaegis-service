@@ -3,6 +3,7 @@ package av
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -52,23 +53,32 @@ func NewQuarantine(dir string) *Quarantine {
 // Dir returns the store directory path.
 func (q *Quarantine) Dir() string { return q.dir }
 
-// Quarantine moves src into the store and records metadata; returns the
-// stored item with its id.
-func (q *Quarantine) Quarantine(src, sha256Hex, rule, severity, category string) (*QuarantineItem, error) {
+func (q *Quarantine) prepare() error {
+	if err := os.MkdirAll(q.dir, 0700); err != nil {
+		return err
+	}
+	st, err := os.Lstat(q.dir)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || filepath.Dir(q.dir) == q.dir {
+		return errors.New("隔离目录无效")
+	}
+	return securePath(q.dir, true)
+}
+func (q *Quarantine) store(src string, info os.FileInfo, expected, rule, severity, category string) (*QuarantineItem, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if err := os.MkdirAll(q.dir, 0o700); err != nil {
+	if err := q.prepare(); err != nil {
 		return nil, err
 	}
 	id := newQuarantineID()
 	dst := filepath.Join(q.dir, id+".quar")
-	if err := moveFile(src, dst); err != nil {
+	sha256Hex, err := copyVerified(src, dst, expected)
+	if err != nil {
 		return nil, err
 	}
-	size := int64(0)
-	if st, err := os.Stat(dst); err == nil {
-		size = st.Size()
-	}
+	size := info.Size()
 	item := &QuarantineItem{
 		ID:            id,
 		QuarantinedAt: time.Now().UTC().Format(time.RFC3339),
@@ -83,7 +93,16 @@ func (q *Quarantine) Quarantine(src, sha256Hex, rule, severity, category string)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(q.dir, id+".json"), meta, 0o600); err != nil {
+	index := q.metaPath(id)
+	if err = writeExclusive(index, meta); err != nil {
+		os.Remove(dst)
+		return nil, err
+	}
+	current, err := os.Lstat(src)
+	if err != nil || !os.SameFile(info, current) || current.Size() != size || !current.ModTime().Equal(info.ModTime()) {
+		return nil, errors.New("隔离期间源文件发生变化，已保留隔离副本")
+	}
+	if err = os.Remove(src); err != nil {
 		return nil, err
 	}
 	log.Printf("[av] quarantined %s -> %s (rule=%s)", src, dst, rule)
@@ -111,7 +130,7 @@ func (q *Quarantine) List() ([]QuarantineItem, error) {
 			continue
 		}
 		var it QuarantineItem
-		if json.Unmarshal(raw, &it) == nil && it.ID != "" {
+		if json.Unmarshal(raw, &it) == nil && validID(it.ID) && ent.Name() == it.ID+".json" {
 			items = append(items, it)
 		}
 	}
@@ -132,7 +151,10 @@ func (q *Quarantine) Restore(id string) (*QuarantineItem, error) {
 	if _, err := os.Stat(it.OriginalPath); err == nil {
 		return nil, fmt.Errorf("%w: %s", ErrTargetExists, it.OriginalPath)
 	}
-	if err := moveFile(q.fileOf(it), it.OriginalPath); err != nil {
+	if _, err := copyVerified(q.fileOf(it), it.OriginalPath, it.Sha256); err != nil {
+		return nil, err
+	}
+	if err := os.Remove(q.fileOf(it)); err != nil {
 		return nil, err
 	}
 	if err := os.Remove(q.metaOf(it)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -174,7 +196,7 @@ func (q *Quarantine) get(id string) (*QuarantineItem, error) {
 		return nil, err
 	}
 	var it QuarantineItem
-	if err := json.Unmarshal(raw, &it); err != nil || it.ID == "" {
+	if err := json.Unmarshal(raw, &it); err != nil || it.ID != id {
 		return nil, ErrQuarantineNotFound
 	}
 	return &it, nil
@@ -214,28 +236,39 @@ func newQuarantineID() string {
 	return time.Now().UTC().Format("20060102T150405") + "-" + hex.EncodeToString(b)
 }
 
-// moveFile renames when possible, falls back to copy+remove across volumes.
-func moveFile(src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
-		return nil
+func writeExclusive(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
 	}
+	_, err = f.Write(data)
+	err = errors.Join(err, f.Sync(), f.Close())
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
+}
+
+func copyVerified(src, dst, expected string) (string, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(out, h), in)
+	err = errors.Join(err, out.Sync(), out.Close())
+	sum := hex.EncodeToString(h.Sum(nil))
+	if expected != "" && sum != expected {
+		err = errors.New("文件哈希校验失败")
+	}
+	if err != nil {
 		os.Remove(dst)
-		return err
+		return "", err
 	}
-	if err := out.Close(); err != nil {
-		os.Remove(dst)
-		return err
-	}
-	return os.Remove(src)
+	return sum, nil
 }

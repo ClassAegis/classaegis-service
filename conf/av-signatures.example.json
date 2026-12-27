@@ -1,10 +1,10 @@
 {
   "version": 1,
   "updated": "2026-11-08T00:00:00Z",
-  "source": "oneclassmesh-seed",
+  "source": "classaegis-seed",
   "hashes": [
     {
-      "sha256": "1cf841db766ea918b1b6e466a3308d79e702ef18f5f17c01a53eaf6d9c4250bc",
+      "sha256": "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f",
       "name": "EICAR-Test-File",
       "severity": "high",
       "category": "test"

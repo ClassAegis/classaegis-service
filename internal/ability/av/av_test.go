@@ -18,10 +18,12 @@ import (
 // eicarBytes assembles the standard 68-byte EICAR test string at runtime
 // from fragments, so the full string never appears in source or binaries.
 func eicarBytes() []byte {
-	s := "X5O!P%@ap[4\\PZX54(P^)7CC)7}$"
+	s := "X5O!P%@AP[4\\PZX54(P^)7CC)7}$"
 	s += "EIC" + "AR-ST" + "ANDARD-A" + "NTIVIRUS-TEST-FILE!$H+H*"
 	return []byte(s)
 }
+
+func fixtureBytes() []byte { return []byte("ClassAegis harmless quarantine fixture") }
 
 // hashOf returns the hex SHA-256 of data.
 func hashOf(t *testing.T, data []byte) string {
@@ -40,7 +42,7 @@ func newTestEngine(t *testing.T, dbJSON string) *Engine {
 			t.Fatal(err)
 		}
 	}
-	return New(Options{
+	return New(Options{Address: mockClamd(t),
 		DbPath:           dbPath,
 		QuarantineDir:    filepath.Join(dir, "quar"),
 		Threads:          2,
@@ -49,17 +51,17 @@ func newTestEngine(t *testing.T, dbJSON string) *Engine {
 	})
 }
 
-// TestScanDetectsEICARAndQuarantines is the end-to-end engine test: scan a
+// TestScanDetectsFixtureAndQuarantines is the end-to-end engine test: scan a
 // temp tree containing an EICAR test file, expect detection + quarantine +
 // restore + delete roundtrip via the command handlers.
-func TestScanDetectsEICARAndQuarantines(t *testing.T) {
-	shaHex := hashOf(t, eicarBytes())
-	dbJSON := fmt.Sprintf(`{"version":1,"source":"test","hashes":[{"sha256":%q,"name":"EICAR-Test-File","severity":"high","category":"test"}]}`, shaHex)
+func TestScanDetectsFixtureAndQuarantines(t *testing.T) {
+	shaHex := hashOf(t, fixtureBytes())
+	dbJSON := fmt.Sprintf(`{"version":1,"source":"test","hashes":[{"sha256":%q,"name":"Fixture-Test-File","severity":"high","category":"test"}]}`, shaHex)
 	eng := newTestEngine(t, dbJSON)
 
 	srcDir := t.TempDir()
 	eicarPath := filepath.Join(srcDir, "eicar.com")
-	if err := os.WriteFile(eicarPath, eicarBytes(), 0o644); err != nil {
+	if err := os.WriteFile(eicarPath, fixtureBytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	benign := filepath.Join(srcDir, "hello.txt")
@@ -99,12 +101,12 @@ func TestScanDetectsEICARAndQuarantines(t *testing.T) {
 	}
 
 	// restore roundtrip
-	ok, code, message, _ = eng.Handle("m3", "AV_QUARANTINE_RESTORE", map[string]any{"id": id}, nil)
+	ok, code, message, _ = eng.Handle("m3", "AV_QUARANTINE_RESTORE", map[string]any{"confirmed": true, "id": id}, nil)
 	if !ok {
 		t.Fatalf("restore failed: %s %s", code, message)
 	}
 	back, err := os.ReadFile(eicarPath)
-	if err != nil || string(back) != string(eicarBytes()) {
+	if err != nil || string(back) != string(fixtureBytes()) {
 		t.Fatalf("restored file content mismatch (err=%v)", err)
 	}
 
@@ -120,7 +122,7 @@ func TestScanDetectsEICARAndQuarantines(t *testing.T) {
 	if len(parsed2) != 1 {
 		t.Fatalf("want 1 item after rescan, got %d", len(parsed2))
 	}
-	ok, code, message, _ = eng.Handle("m6", "AV_QUARANTINE_DELETE", map[string]any{"id": parsed2[0].ID}, nil)
+	ok, code, message, _ = eng.Handle("m6", "AV_QUARANTINE_DELETE", map[string]any{"confirmed": true, "id": parsed2[0].ID}, nil)
 	if !ok {
 		t.Fatalf("delete failed: %s %s", code, message)
 	}
@@ -177,14 +179,14 @@ func TestScanHeuristicsDoubleExtension(t *testing.T) {
 
 // TestScanExclusions: excluded subtrees are not scanned.
 func TestScanExclusions(t *testing.T) {
-	shaHex := hashOf(t, eicarBytes())
-	dbJSON := fmt.Sprintf(`{"version":1,"source":"test","hashes":[{"sha256":%q,"name":"EICAR-Test-File","severity":"high","category":"test"}]}`, shaHex)
+	shaHex := hashOf(t, fixtureBytes())
+	dbJSON := fmt.Sprintf(`{"version":1,"source":"test","hashes":[{"sha256":%q,"name":"Fixture-Test-File","severity":"high","category":"test"}]}`, shaHex)
 	eng := newTestEngine(t, dbJSON)
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "eicar.com"), eicarBytes(), 0o644)
+	os.WriteFile(filepath.Join(dir, "eicar.com"), fixtureBytes(), 0o644)
 	sub := filepath.Join(dir, "excluded")
 	os.Mkdir(sub, 0o755)
-	os.WriteFile(filepath.Join(sub, "eicar.com"), eicarBytes(), 0o644)
+	os.WriteFile(filepath.Join(sub, "eicar.com"), fixtureBytes(), 0o644)
 	eng.opts.Exclusions = append(eng.opts.Exclusions, sub)
 
 	ok, code, message, result := eng.Handle("m1", "AV_SCAN", map[string]any{"mode": "custom", "paths": []any{dir}}, nil)
@@ -239,13 +241,13 @@ func TestSignatureDBValidation(t *testing.T) {
 // keeps the old one.
 func TestHandleDBUpdate(t *testing.T) {
 	eng := newTestEngine(t, "")
-	shaHex := hashOf(t, eicarBytes())
+	shaHex := hashOf(t, fixtureBytes())
 	good := fmt.Sprintf(`{"version":2,"source":"test","hashes":[{"sha256":%q,"name":"X","severity":"high","category":"test"}]}`, shaHex)
 	bad := `{"broken`
 
 	goodPath := filepath.Join(t.TempDir(), "good.json")
 	os.WriteFile(goodPath, []byte(good), 0o644)
-	ok, code, message, res := eng.Handle("m1", "AV_DB_UPDATE", map[string]any{"path": goodPath}, nil)
+	ok, code, message, res := eng.Handle("m1", "AV_DB_UPDATE", map[string]any{"confirmed": true, "path": goodPath}, nil)
 	if !ok || res["version"] != 2 {
 		t.Fatalf("db update failed: %s %s res=%v", code, message, res)
 	}
@@ -255,7 +257,7 @@ func TestHandleDBUpdate(t *testing.T) {
 
 	badPath := filepath.Join(t.TempDir(), "bad.json")
 	os.WriteFile(badPath, []byte(bad), 0o644)
-	ok, code, _, _ = eng.Handle("m2", "AV_DB_UPDATE", map[string]any{"path": badPath}, nil)
+	ok, code, _, _ = eng.Handle("m2", "AV_DB_UPDATE", map[string]any{"confirmed": true, "path": badPath}, nil)
 	if ok || code != "E_DB_FORMAT" {
 		t.Fatalf("invalid db must be rejected with E_DB_FORMAT, got ok=%v code=%s", ok, code)
 	}

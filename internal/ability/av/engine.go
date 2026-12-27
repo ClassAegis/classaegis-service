@@ -4,6 +4,8 @@ package av
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -21,7 +23,15 @@ func (e *Engine) runScan(run *scanRun, opts scanOptions, prog func(map[string]an
 	start := time.Now()
 	log.Printf("[av] scan %s started: mode=%s roots=%v on_detect=%s", run.id, opts.mode, opts.roots, opts.onDetect)
 
-	files := make(chan string, 256)
+	if run.ctx.Err() == nil {
+		if err := e.client.ping(run.ctx); err != nil {
+			run.running.Store(false)
+			run.cancel()
+			log.Printf("[av] ALERT request=%s size=0 verdict=ERROR virus=- durationMs=%d error=%v", run.id, time.Since(start).Milliseconds(), err)
+			return map[string]any{"scanId": run.id, "verdict": "ERROR", "scannedFiles": int64(0)}, false, "E_AV_UNAVAILABLE", "ClamAV 服务不可用，扫描已阻止：" + err.Error()
+		}
+	}
+	files := make(chan string)
 	var wg sync.WaitGroup
 
 	// walker: feeds candidate files into the channel
@@ -30,11 +40,18 @@ func (e *Engine) runScan(run *scanRun, opts scanOptions, prog func(map[string]an
 		defer wg.Done()
 		defer close(files)
 		for _, root := range opts.roots {
+			root, err := filepath.Abs(root)
+			if err != nil || e.excluded(root) {
+				log.Printf("[av] request=%s size=-1 verdict=ERROR virus=- durationMs=%d root=%q excluded or invalid", run.id, time.Since(start).Milliseconds(), root)
+				run.skippedErrors.Add(1)
+				continue
+			}
 			if run.ctx.Err() != nil {
 				return
 			}
 			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 				if err != nil {
+					log.Printf("[av] request=%s size=-1 verdict=ERROR virus=- durationMs=%d path=%q error=%v", run.id, time.Since(start).Milliseconds(), path, err)
 					if d != nil && d.IsDir() {
 						run.skippedErrors.Add(1)
 						return fs.SkipDir
@@ -46,21 +63,15 @@ func (e *Engine) runScan(run *scanRun, opts scanOptions, prog func(map[string]an
 					return fs.SkipAll
 				}
 				if d.IsDir() {
-					if path != root && e.excluded(path) {
+					if e.excluded(path) {
 						return fs.SkipDir
 					}
 					return nil
 				}
-				if !d.Type().IsRegular() {
-					return nil
-				}
-				info, err := d.Info()
-				if err != nil {
-					run.skippedErrors.Add(1)
-					return nil
-				}
-				if info.Size() > int64(e.opts.MaxFileSizeMB)*1024*1024 {
-					run.skippedLarge.Add(1)
+				if !d.Type().IsRegular() || e.excluded(path) {
+					if path == root {
+						run.skippedErrors.Add(1)
+					}
 					return nil
 				}
 				run.totalSeen.Add(1)
@@ -74,7 +85,7 @@ func (e *Engine) runScan(run *scanRun, opts scanOptions, prog func(map[string]an
 		}
 	}()
 
-	// hashers: hash + match + act, in parallel
+	// Workers apply backpressure directly to the directory walker.
 	for i := 0; i < e.opts.Threads; i++ {
 		wg.Add(1)
 		go func() {
@@ -87,7 +98,7 @@ func (e *Engine) runScan(run *scanRun, opts scanOptions, prog func(map[string]an
 					if !ok {
 						return
 					}
-					e.inspect(run, path, opts.onDetect)
+					e.inspect(run, path)
 					e.maybeProgress(run, prog)
 				}
 			}
@@ -95,7 +106,7 @@ func (e *Engine) runScan(run *scanRun, opts scanOptions, prog func(map[string]an
 	}
 
 	wg.Wait()
-	cancelled := run.ctx.Err() != nil
+	cancelled := run.ctx.Err() != nil && !run.backendDown.Load()
 	run.running.Store(false)
 	run.cancel()
 	findings := run.snapshotFindings()
@@ -115,56 +126,112 @@ func (e *Engine) runScan(run *scanRun, opts scanOptions, prog func(map[string]an
 	}
 	log.Printf("[av] scan %s finished: cancelled=%v scanned=%d bytes=%d threats=%d errors=%d duration=%s",
 		run.id, cancelled, run.processed.Load(), run.bytesHashed.Load(), run.threats.Load(), run.skippedErrors.Load(), time.Since(start).Round(time.Millisecond))
+	summary["verdict"] = "OK"
+	if run.threats.Load() > 0 {
+		summary["verdict"] = "FOUND"
+	}
+	if run.backendDown.Load() {
+		summary["verdict"] = "ERROR"
+		return summary, false, "E_AV_UNAVAILABLE", "ClamAV 服务中断，扫描未完成"
+	}
+	if cancelled {
+		summary["verdict"] = "ERROR"
+	} else if run.skippedErrors.Load() > 0 || run.skippedLarge.Load() > 0 || run.processed.Load() == 0 {
+		summary["verdict"] = "ERROR"
+		return summary, false, "E_AV_INCOMPLETE", fmt.Sprintf("扫描未完整完成，已检查 %d 个，错误 %d 个，超限 %d 个。请查看日志。", run.processed.Load(), run.skippedErrors.Load(), run.skippedLarge.Load())
+	}
 	return summary, true, "", ""
 }
 
-// inspect hashes one file, matches the signature DB, applies heuristics,
-// and performs the configured on-detect action.
-func (e *Engine) inspect(run *scanRun, path string, onDetect string) {
-	sum, size, err := hashFile(path)
+func (e *Engine) inspect(run *scanRun, path string) {
+	start := time.Now()
+	id := run.id + "-" + newQuarantineID()
+	var size int64
+	var rule string
+	var err error
+	verdict := "ERROR"
+	defer func() {
+		if err != nil {
+			run.skippedErrors.Add(1)
+			verdict = "ERROR"
+		}
+		log.Printf("[av] request=%s size=%d verdict=%s virus=%q durationMs=%d path=%q error=%v", id, size, verdict, rule, time.Since(start).Milliseconds(), path, err)
+	}()
+	info, err := os.Lstat(path)
 	if err != nil {
-		run.skippedErrors.Add(1)
 		return
 	}
-	run.bytesHashed.Add(size)
-	run.processed.Add(1)
+	size = info.Size()
+	if !info.Mode().IsRegular() {
+		err = errors.New("非普通文件")
+		return
+	}
+	if size > e.client.maxBytes {
+		log.Printf("[av] request=%s exceeds MaxFileSize", id)
+		run.skippedLarge.Add(1)
+		return
+	}
+	rule, err = e.client.scan(run.ctx, path, info)
+	if err != nil {
+		if run.ctx.Err() == nil && e.client.ping(run.ctx) != nil {
+			log.Printf("[av] ALERT clamd unavailable during scan %s", run.id)
+			run.backendDown.Store(true)
+			run.cancel()
+		}
+		return
+	}
+	severity, category := "high", "ClamAV"
+	var sum string
 	db := e.db.Load()
-
-	var rule, severity, category string
-	if hr, ok := db.LookupHash(sum); ok {
-		rule, severity, category = hr.Name, hr.Severity, hr.Category
-	} else if size <= patternScanLimit {
-		if content, err := os.ReadFile(path); err == nil {
+	if rule == "" && db != nil {
+		sum, _, err = hashFile(path)
+		if err != nil {
+			return
+		}
+		if hr, ok := db.LookupHash(sum); ok {
+			rule, severity, category = hr.Name, hr.Severity, hr.Category
+		} else if size <= patternScanLimit && len(db.Patterns) > 0 {
+			var content []byte
+			content, err = os.ReadFile(path)
+			if err != nil {
+				return
+			}
 			if pr, ok := db.LookupPattern(content); ok {
 				rule, severity, category = pr.Name, pr.Severity, pr.Category
 			}
 		}
 	}
-	if rule == "" && e.opts.EnableHeuristics {
-		if doubleExtension(filepath.Base(path)) {
-			rule, severity, category = "Heuristic.DoubleExtension", "medium", "heuristic"
-		}
+	if rule == "" && e.opts.EnableHeuristics && doubleExtension(filepath.Base(path)) {
+		rule, severity, category = "Heuristic.DoubleExtension", "medium", "heuristic"
+	}
+	after, err := os.Lstat(path)
+	if err == nil && (!os.SameFile(info, after) || after.Size() != size || !after.ModTime().Equal(info.ModTime())) {
+		err = errors.New("扫描期间文件已改变")
 	}
 	if rule == "" {
+		if err == nil {
+			run.bytesHashed.Add(size)
+			run.processed.Add(1)
+			verdict = "OK"
+		}
 		return
 	}
+	verdict = "FOUND"
 	run.threats.Add(1)
-	fnd := Finding{
-		Path:     path,
-		Rule:     rule,
-		Severity: severity,
-		Category: category,
-		Sha256:   sum,
-		Action:   "detected",
-	}
-	if onDetect == "quarantine" {
-		if item, err := e.quarantine.Quarantine(path, sum, rule, severity, category); err == nil {
+	run.processed.Add(1)
+	run.bytesHashed.Add(size)
+	fnd := Finding{Path: path, Rule: rule, Severity: severity, Category: category, Action: "quarantine_failed"}
+	if err == nil {
+		var item *QuarantineItem
+		item, err = e.quarantine.store(path, info, sum, rule, severity, category)
+		if err == nil {
 			fnd.Action = "quarantined"
 			fnd.QuarantineID = item.ID
-		} else {
-			fnd.Action = "quarantine_failed"
-			log.Printf("[av] quarantine failed for %s: %v", path, err)
+			fnd.Sha256 = item.Sha256
 		}
+	}
+	if err != nil {
+		log.Printf("[av] ALERT request=%s verdict=FOUND quarantine_failed=%v", id, err)
 	}
 	run.mu.Lock()
 	if len(run.findings) < maxFindingsInList {
