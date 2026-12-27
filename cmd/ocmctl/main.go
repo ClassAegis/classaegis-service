@@ -57,7 +57,7 @@ func main() {
 		if tok := client.Connect(); tok.Wait() && tok.Error() != nil {
 			log.Fatalf("connect failed: %v", tok.Error())
 		}
-		subTopic := fmt.Sprintf("oneclassmesh/%s/%s/cmd/up", *school, *sn)
+		subTopic := fmt.Sprintf("classaegis/%s/%s/cmd/up", *school, *sn)
 		if tok := client.Subscribe(subTopic, 1, func(_ paho.Client, m paho.Message) {
 			fmt.Printf("[receipt] %s\n", string(m.Payload()))
 		}); tok.Wait() && tok.Error() != nil {
@@ -67,7 +67,7 @@ func main() {
 		select {}
 	}
 
-	topic := fmt.Sprintf("oneclassmesh/%s/%s/cmd/down", *school, *sn)
+	topic := fmt.Sprintf("classaegis/%s/%s/cmd/down", *school, *sn)
 	opts := paho.NewClientOptions().AddBroker("tcp://" + *broker).SetClientID("ocmctl-send")
 	client := paho.NewClient(opts)
 	if tok := client.Connect(); tok.Wait() && tok.Error() != nil {

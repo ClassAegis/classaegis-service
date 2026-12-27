@@ -83,13 +83,21 @@ func (d *Dispatcher) OnCommand(raw string) {
 	d.receipt(msgId, "EXECUTING", nil, "", "")
 
 	payload, _ := msg["payload"].(map[string]any)
+	if msgType == "CACHE_RESOURCE" {
+		go d.execute(msgId, msgType, payload)
+		return
+	}
+	d.execute(msgId, msgType, payload)
+}
+
+func (d *Dispatcher) execute(msgId, msgType string, payload map[string]any) {
 	ok, code, message, result := d.executor.Execute(msgId, msgType, payload)
 	if ok {
 		d.receipt(msgId, "SUCCESS", result, "", "")
 		return
 	}
 	d.seen.Remove(msgId)
-	d.receipt(msgId, "FAILED", nil, code, message)
+	d.receipt(msgId, "FAILED", result, code, message)
 }
 
 // receipt builds and sends a cmd/up receipt.
@@ -120,6 +128,10 @@ func num(m map[string]any, key string) int64 {
 func getInt(m map[string]any, key string, def int64) int64 {
 	if v, ok := m[key]; ok {
 		switch n := v.(type) {
+		case int64:
+			return n
+		case int:
+			return int64(n)
 		case json.Number:
 			if i, err := n.Int64(); err == nil {
 				return i

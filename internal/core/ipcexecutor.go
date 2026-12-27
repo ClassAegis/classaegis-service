@@ -3,9 +3,14 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/ClassAegis/classaegis-service/internal/ipc"
 )
@@ -42,6 +47,9 @@ func (e *IPCExecutor) Execute(msgId, msgType string, payload map[string]any) (bo
 
 	resp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || isNetTimeout(err) {
+			return false, "E_TIMEOUT", "ability execution timed out", nil
+		}
 		return false, "E_ABILITY_OFFLINE", "ability unreachable: " + err.Error(), nil
 	}
 	defer resp.Body.Close()
@@ -54,4 +62,25 @@ func (e *IPCExecutor) Execute(msgId, msgType string, payload map[string]any) (bo
 		return false, "E_FAILED", "decode ability response failed: " + err.Error(), nil
 	}
 	return out.OK, out.Code, out.Message, out.Result
+}
+
+func isNetTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func (e *IPCExecutor) inventory() ipc.RegisterRequest {
+	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(ipc.AbilityPort)+"/capabilities", nil)
+	req.Header.Set(ipc.TokenHeader, e.token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ipc.RegisterRequest{}
+	}
+	defer resp.Body.Close()
+	var reg ipc.RegisterRequest
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&reg) != nil {
+		return ipc.RegisterRequest{}
+	}
+	return reg
 }

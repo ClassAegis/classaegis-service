@@ -11,16 +11,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
+
 	"time"
 
 	"github.com/ClassAegis/classaegis-service/internal/core/netops"
 	"github.com/ClassAegis/classaegis-service/internal/ipc"
 )
-
-// abilityAlive tracks the last ability-process registration timestamp
-// (unix seconds).
-var abilityAlive int64
 
 // ServeIPC serves the core process loopback endpoints:
 //   - POST /register: ability process announces itself (token-authed)
@@ -29,6 +25,9 @@ var abilityAlive int64
 //   - GET  /status:   snapshot for the desktop UI
 func (a *Agent) ServeIPC(token string) error {
 	mux := http.NewServeMux()
+	ui := newUITasks(a.dispatcher.executor)
+	ui.inventory = a.inventory
+	ui.register(mux, token)
 	mux.HandleFunc("/register", func(rw http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			rw.Header().Set("Allow", http.MethodPost)
@@ -39,7 +38,12 @@ func (a *Agent) ServeIPC(token string) error {
 			http.Error(rw, "forbidden", http.StatusForbidden)
 			return
 		}
-		atomic.StoreInt64(&abilityAlive, time.Now().Unix())
+		var reg ipc.RegisterRequest
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 64<<10)).Decode(&reg); err != nil {
+			http.Error(rw, "bad request", http.StatusBadRequest)
+			return
+		}
+		a.registerAbility(reg)
 		rw.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("/event", func(rw http.ResponseWriter, r *http.Request) {
@@ -55,6 +59,10 @@ func (a *Agent) ServeIPC(token string) error {
 		var ev ipc.EventRequest
 		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil || ev.MsgID == "" {
 			http.Error(rw, "bad request", http.StatusBadRequest)
+			return
+		}
+		if ui.progress(ev.MsgID, ev.Result) {
+			rw.WriteHeader(http.StatusNoContent)
 			return
 		}
 		jsonStr, err := BuildReceipt(ev.MsgID, "PROGRESS", ev.Result, "", "")
@@ -177,15 +185,16 @@ func (a *Agent) ServeIPC(token string) error {
 			http.Error(rw, "forbidden", http.StatusForbidden)
 			return
 		}
-		alive := time.Now().Unix()-atomic.LoadInt64(&abilityAlive) < 90
+		reg, alive := a.inventory()
 		rw.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(rw).Encode(map[string]any{
-			"sn":              a.cfg.Device.SN,
-			"schoolCode":      a.cfg.Device.SchoolCode,
-			"connected":       a.client != nil && a.client.IsConnectionOpen(),
-			"abilityAlive":    alive,
-			"agentVersion":    "0.1.0",
-			"protocolVersion": "0.1",
+			"sn":           a.cfg.Device.SN,
+			"schoolCode":   a.cfg.Device.SchoolCode,
+			"connected":    a.connected.Load(),
+			"localOnly":    a.cfg.Agent.LocalOnly,
+			"abilityAlive": alive,
+			"agentVersion": AgentVersion, "capabilities": reg.Capabilities, "abilityVersion": reg.Version, "unavailable": reg.Unavailable,
+			"protocolVersion": ProtocolVersion,
 		})
 	})
 	addr := "127.0.0.1:" + strconv.Itoa(ipc.CorePort)

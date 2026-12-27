@@ -20,6 +20,7 @@ import (
 	"github.com/ClassAegis/classaegis-service/internal/ability/media"
 	"github.com/ClassAegis/classaegis-service/internal/ability/popup"
 	"github.com/ClassAegis/classaegis-service/internal/ability/proc"
+	"github.com/ClassAegis/classaegis-service/internal/ability/software"
 	"github.com/ClassAegis/classaegis-service/internal/ability/wol"
 )
 
@@ -54,6 +55,9 @@ func main() {
 		return ability.PostMediaUpload(token, msgID, path, meta)
 	})); err != nil {
 		log.Fatalf("register media ability failed: %v", err)
+	}
+	if err := h.Register(software.New()); err != nil {
+		log.Fatalf("register software ability failed: %v", err)
 	}
 	// popup ability: always registered (toggle at runtime); watcher runs
 	// only while enabled.
@@ -100,8 +104,24 @@ func main() {
 	}
 	var avEng *av.Engine
 	if cfg.Av.Enabled == nil || *cfg.Av.Enabled {
-		heuristics := cfg.Av.EnableHeuristics == nil || *cfg.Av.EnableHeuristics
+		heuristics := cfg.Av.EnableHeuristics != nil && *cfg.Av.EnableHeuristics
+		if cfg.Av.Deployment == "" {
+			cfg.Av.Deployment = "embedded"
+		}
+		if cfg.Av.UpdateMode == "" && cfg.Av.Deployment == "embedded" {
+			cfg.Av.UpdateMode = "online"
+		}
 		avEng = av.New(av.Options{
+			Deployment:       cfg.Av.Deployment,
+			Address:          cfg.Av.Address,
+			Socket:           cfg.Av.Socket,
+			UpdateMode:       cfg.Av.UpdateMode,
+			PrivateMirror:    cfg.Av.PrivateMirror,
+			DatabaseDir:      cfg.Av.DatabaseDir,
+			SharedPaths:      cfg.Av.SharedPaths,
+			AllowRemote:      cfg.Av.AllowRemote,
+			QueueSeconds:     cfg.Av.QueueSeconds,
+			TimeoutSeconds:   cfg.Av.TimeoutSeconds,
 			DbPath:           cfg.Av.DbPath,
 			QuarantineDir:    cfg.Av.QuarantineDir,
 			Threads:          cfg.Av.Threads,
@@ -110,19 +130,24 @@ func main() {
 			EnableHeuristics: heuristics,
 			DefaultOnDetect:  cfg.Av.DefaultOnDetect,
 		})
+		if err := avEng.Start(); err != nil {
+			log.Printf("[av] ALERT startup: %v", err)
+		}
+		defer avEng.Close()
 		if err := h.Register(avEng); err != nil {
 			log.Fatalf("register av ability failed: %v", err)
 		}
 	}
 	startScheduledJobs(cfg, avEng, cleanEng)
 	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
+
 		for {
 			if err := h.RegisterToCore(token); err != nil {
 				log.Printf("[ability] register to core failed: %v", err)
+				time.Sleep(2 * time.Second)
+				continue
 			}
-			<-ticker.C
+			time.Sleep(30 * time.Second)
 		}
 	}()
 	log.Printf("[ability] started, platform=windows abilities=%v", h.Abilities())

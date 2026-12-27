@@ -4,11 +4,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"log"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/ClassAegis/classaegis-service/internal/ability"
 	"github.com/ClassAegis/classaegis-service/internal/core"
@@ -18,6 +21,7 @@ import (
 	"github.com/ClassAegis/classaegis-service/internal/ability/clean"
 	"github.com/ClassAegis/classaegis-service/internal/ability/popup"
 	"github.com/ClassAegis/classaegis-service/internal/ability/proc"
+	"github.com/ClassAegis/classaegis-service/internal/ability/software"
 	"github.com/ClassAegis/classaegis-service/internal/ability/wol"
 
 	"github.com/ClassAegis/classaegis-service/internal/core/netops"
@@ -31,6 +35,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config failed: %v", err)
 	}
+	if err := core.PrepareCredentials(cfg); err != nil {
+		log.Fatalf("prepare device credentials failed: %v", err)
+	}
 
 	// Ability host with all capability modules, executed in-process.
 	// Progress receipts publish directly via the in-process agent.
@@ -42,6 +49,9 @@ func main() {
 	})
 	if err := host.Register(ability.NewDesktopWithMpv(win.New(), cfg.Agent.MpvPath)); err != nil {
 		log.Fatalf("register desktop ability failed: %v", err)
+	}
+	if err := host.Register(software.New()); err != nil {
+		log.Fatalf("register software ability failed: %v", err)
 	}
 	popupEng := popup.New(popup.Options{Enabled: true})
 	if err := host.Register(popupEng); err != nil {
@@ -68,6 +78,21 @@ func main() {
 	agent, err = core.NewAgent(cfg, exec, "windows")
 	if err != nil {
 		log.Fatalf("new agent failed: %v", err)
+	}
+	agent.SetInventorySource(host.Inventory)
+	if cfg.Agent.VersionURL != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		version, versionErr := agent.CheckVersion(ctx)
+		cancel()
+		if errors.Is(versionErr, core.ErrVersionUnsupported) || (versionErr != nil && version != nil) {
+			log.Fatalf("agent version negotiation failed: %v", versionErr)
+		}
+		if versionErr != nil {
+			log.Printf("version endpoint unavailable; continuing: %v", versionErr)
+		}
+		if version != nil && version.Required {
+			log.Fatalf("agent upgrade is required: %s", version.UpgradeURL)
+		}
 	}
 
 	go func() {
