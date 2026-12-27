@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
@@ -76,6 +77,32 @@ func (h *Host) Abilities() []string {
 	return names
 }
 
+func (h *Host) CommandTypes() []string {
+	items := make([]string, 0, len(h.route))
+	for command := range h.route {
+		items = append(items, command)
+	}
+	sort.Strings(items)
+	return items
+}
+
+func (h *Host) Inventory() ipc.RegisterRequest {
+	reg := ipc.RegisterRequest{Version: ipc.ComponentVersion, Capabilities: []string{}, Unavailable: map[string]string{}}
+	for _, module := range h.abilities {
+		if probe, ok := module.(interface{ Unavailable() map[string]string }); ok {
+			for command, reason := range probe.Unavailable() {
+				reg.Unavailable[command] = reason
+			}
+		}
+	}
+	for _, command := range h.CommandTypes() {
+		if _, blocked := reg.Unavailable[command]; !blocked {
+			reg.Capabilities = append(reg.Capabilities, command)
+		}
+	}
+	return reg
+}
+
 // ExecuteCommand routes one verified command to its ability. Unknown types
 // answer E_UNSUPPORTED_TYPE (protocol behavior for unknown types, §5.4).
 func (h *Host) ExecuteCommand(msgId, msgType string, payload map[string]any) (bool, string, string, map[string]any) {
@@ -93,6 +120,14 @@ func (h *Host) ExecuteCommand(msgId, msgType string, payload map[string]any) (bo
 // commands arriving on other goroutines.
 func (h *Host) Serve() error {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /capabilities", func(w http.ResponseWriter, r *http.Request) {
+		if !ipc.CheckToken(r, h.token) {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(h.Inventory())
+	})
 	mux.HandleFunc("/execute", func(rw http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			rw.Header().Set("Allow", http.MethodPost)
@@ -120,11 +155,16 @@ func (h *Host) Serve() error {
 
 // RegisterToCore announces the ability process to core (best effort).
 func (h *Host) RegisterToCore(token string) error {
-	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(ipc.CorePort)+"/register", nil)
+	body, err := json.Marshal(h.Inventory())
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(ipc.CorePort)+"/register", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set(ipc.TokenHeader, token)
+	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

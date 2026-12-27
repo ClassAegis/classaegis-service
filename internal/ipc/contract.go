@@ -72,6 +72,16 @@ type EventRequest struct {
 	Result map[string]any `json:"result"`
 }
 
+const ComponentVersion = "0.1.15"
+
+// RegisterRequest is sent by ability so Core can publish a complete
+// capability inventory in its next heartbeat and expose health details to UI.
+type RegisterRequest struct {
+	Unavailable  map[string]string `json:"unavailable,omitempty"`
+	Version      string            `json:"version"`
+	Capabilities []string          `json:"capabilities"`
+}
+
 // CheckToken verifies the shared token on loopback requests.
 func CheckToken(r *http.Request, token string) bool {
 	return r.Header.Get(TokenHeader) == token
@@ -82,6 +92,8 @@ func CheckToken(r *http.Request, token string) bool {
 // historical 120s window. Default 30s.
 func CommandTimeout(msgType string) time.Duration {
 	switch msgType {
+	case "PLAY_LISTENING_LOCAL":
+		return 330 * time.Second
 	case "REBOOT":
 		return 120 * time.Second
 	case "AV_SCAN":
