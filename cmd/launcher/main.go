@@ -226,6 +226,9 @@ func withinDir(dir, path string) bool {
 }
 
 func (s *supervisor) start(c *child) {
+	if c == s.core && core.ServiceInstalled(s.dir) {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stop || maintenanceActive(s.dir) {
@@ -356,6 +359,9 @@ func (s *supervisor) watch() {
 		}
 
 		for _, c := range []*child{s.ability, s.core} {
+			if c == s.core && core.ServiceInstalled(s.dir) {
+				continue
+			}
 			if !c.alive() {
 				c.mu.Lock()
 				delay := c.nextDelay

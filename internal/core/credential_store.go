@@ -13,7 +13,12 @@ type DeviceCredentials struct {
 	MqttToken    string `json:"mqttToken"`
 }
 
+var serviceCredentialDir string
+
 func credentialStorePath() string {
+	if serviceCredentialDir != "" {
+		return filepath.Join(serviceCredentialDir, "credentials.bin")
+	}
 
 	return filepath.Join(platform.DataDir(), "credentials.bin")
 }
