@@ -9,7 +9,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>../ui/build/icon.ico</ApplicationIcon>
-    <Version>0.1.21</Version>
+    <Version>0.1.22</Version>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
     <Product>课佑管家</Product>
     <Description>课佑桌面通知</Description>
