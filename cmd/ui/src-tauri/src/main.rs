@@ -6,18 +6,17 @@ mod ui_backend;
 mod runtime_paths;
 
 use serde_json::Value;
+mod main_window;
+
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, LogicalSize, Manager, WebviewWindow,
+    RunEvent, WindowEvent,
 };
 
 const APP_NAME: &str = "ClassAegisService";
 const CORE_PORT: u16 = 39817;
-const DESIGN_WIDTH: f64 = 980.0;
-const DESIGN_HEIGHT: f64 = 660.0;
-const WORK_AREA_MARGIN: f64 = 0.96;
 
 fn logs_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| ".".into()))
@@ -35,16 +34,6 @@ fn get_app_info() -> Value {
         "configPath": config.as_ref().ok().map(|path| path.display().to_string()),
         "configError": config.err()
     })
-}
-
-#[tauri::command]
-fn window_minimize(window: WebviewWindow) -> Result<(), String> {
-    window.minimize().map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn window_close(window: WebviewWindow) -> Result<(), String> {
-    window.hide().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -81,40 +70,16 @@ fn read_log(name: String) -> Value {
     }
 }
 
-fn show_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-}
-
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if !args.iter().any(|arg| arg == "--background") { show_main(app); }
+            if !args.iter().any(|arg| arg == "--background") { main_window::show(app); }
         }))
+        .on_window_event(main_window::on_window_event)
         .setup(|app| {
+            main_window::MainWindow::install(app.handle())?;
             let background = std::env::args_os().any(|arg| arg == "--background");
             start_packaged_backend(background);
-            let main_window = app.get_webview_window("main").ok_or("main window is missing")?;
-            fit_window_to_work_area(&main_window);
-            if !background { main_window.show()?; }
-            let main_window_for_close = main_window.clone();
-            main_window.on_window_event(move |event| {
-                if matches!(event, tauri::WindowEvent::Resized(_)) {
-                    if main_window_for_close.is_fullscreen().unwrap_or(false) {
-                        let _ = main_window_for_close.set_fullscreen(false);
-                    }
-                    if main_window_for_close.is_maximized().unwrap_or(false) {
-                        let _ = main_window_for_close.unmaximize();
-                    }
-                }
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = main_window_for_close.hide();
-                }
-            });
             let show = MenuItem::with_id(app, "show", "显示 ClassAegisService", true, None::<&str>)?;
             let separator = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
@@ -128,52 +93,39 @@ fn main() {
                 .tooltip("ClassAegisService · 后台运行中")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "show" => show_main(app),
+                    "show" => main_window::show(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                        show_main(tray.app_handle());
+                        main_window::show(tray.app_handle());
                     }
                 })
                 .build(app)?;
+            if !background { main_window::show(app.handle()); }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![ui_backend::get_status, ui_backend::get_hardware_usage, ui_backend::start_local_task, ui_backend::list_local_tasks, ui_backend::cancel_local_task, get_app_info, window_minimize, window_close, open_logs, list_logs, read_log])
-        .run(tauri::generate_context!())
-        .expect("failed to run ClassAegisService");
-}
-
-fn fit_window_to_work_area(window: &WebviewWindow) {
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
-    if let Some(monitor) = monitor {
-        let scale = monitor.scale_factor().max(f64::EPSILON);
-        let work_area = monitor.work_area().size;
-        let available_width = f64::from(work_area.width) / scale * WORK_AREA_MARGIN;
-        let available_height = f64::from(work_area.height) / scale * WORK_AREA_MARGIN;
-        let fit = (available_width / DESIGN_WIDTH)
-            .min(available_height / DESIGN_HEIGHT)
-            .min(1.0)
-            .max(0.01);
-        let width = DESIGN_WIDTH * fit;
-        let height = DESIGN_HEIGHT * fit;
-
-        if fit < 1.0 {
-            let _ = window.set_size(LogicalSize::new(width, height));
-        }
-    }
-    let _ = window.center();
+        .invoke_handler(tauri::generate_handler![ui_backend::get_status, ui_backend::get_hardware_usage, ui_backend::start_local_task, ui_backend::list_local_tasks, ui_backend::cancel_local_task, ui_backend::wait_core_change, ui_backend::stop_core_watch, get_app_info, main_window::window_minimize, main_window::window_close, main_window::window_ready, main_window::window_snapshot, main_window::window_release, open_logs, list_logs, read_log])
+        .build(tauri::generate_context!())
+        .expect("failed to build ClassAegisService")
+        .run(|app, event| match event {
+            // Tauri requests exit when the last window is destroyed. Tray Quit has an explicit code.
+            RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => {
+                main_window::on_destroyed(app);
+            }
+            _ => {}
+        });
 }
 
 fn start_packaged_backend(background: bool) {
     use std::net::{SocketAddr, TcpStream};
     use std::time::Duration;
-    if TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], CORE_PORT)), Duration::from_millis(300)).is_ok() { return; }
+    let ready = |port| TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)
+    ).is_ok();
+    if ready(CORE_PORT) && ready(39818) { return; }
     let Ok(root) = runtime_paths::executable_dir() else { return };
     if background {
         let mut launcher = Command::new(root.join("bin").join("ClassAegisLauncher.exe"));

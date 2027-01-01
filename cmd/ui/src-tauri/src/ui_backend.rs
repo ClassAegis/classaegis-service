@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use std::{fs, io::{Read, Write}, net::{SocketAddr, TcpStream}, time::Duration};
 use serde_json::{json, Value};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 pub(crate) fn local_token(content: &str) -> Result<String, String> {
     let cfg: toml::Value = toml::from_str(content).map_err(|_| "配置文件 TOML 格式错误".to_string())?;
@@ -14,13 +14,22 @@ pub(crate) fn local_token(content: &str) -> Result<String, String> {
     Ok(token)
 }
 
-fn request(_app: &AppHandle, method: &str, path: &str, body: Value) -> Result<Value, String> {
+fn request(app: &AppHandle, method: &str, path: &str, body: Value) -> Result<Value, String> {
+    request_impl(app, method, path, body, None)
+}
+
+fn request_impl(app: &AppHandle, method: &str, path: &str, body: Value, watch: Option<&str>) -> Result<Value, String> {
     let config = super::runtime_paths::config_path()?;
     let content = fs::read_to_string(&config)
         .map_err(|error| format!("无法读取配置文件 {}：{error}", config.display()))?;
     let token = local_token(&content)?;
     let address = SocketAddr::from(([127, 0, 0, 1], super::CORE_PORT));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).map_err(|_| "Core 不可达，请检查核心服务".to_string())?;
+    let main = app.try_state::<super::main_window::MainWindow>();
+    let _guard = match watch {
+        Some(key) => Some(main.as_ref().ok_or("主窗口不可用")?.begin_core_watch(key, &stream)?),
+        None => None,
+    };
     stream.set_read_timeout(Some(Duration::from_secs(8))).map_err(|e| e.to_string())?;
     stream.set_write_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
     let body = if method == "GET" { String::new() } else { body.to_string() };
@@ -68,10 +77,33 @@ pub async fn get_hardware_usage(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn start_local_task(app: AppHandle, action: String, payload: Value, confirmed: bool) -> Result<Value, String> {
+pub async fn start_local_task(app: AppHandle, action: String, payload: Value, confirmed: bool, request_id: Option<String>) -> Result<Value, String> {
     if !allowed(&action) { return Err("此操作尚未接入桌面程序".into()); }
     if !payload.is_object() || payload.to_string().len() > 60 * 1024 { return Err("操作参数无效或过大".into()); }
-    tauri::async_runtime::spawn_blocking(move || request(&app,"POST","/ui/tasks",json!({"type":action,"payload":payload,"confirmed":confirmed}))).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || request(&app,"POST","/ui/tasks",json!({"type":action,"payload":payload,"confirmed":confirmed,"requestId":request_id.unwrap_or_default()}))).await.map_err(|e| e.to_string())?
+}
+
+fn watch_key(key: &str) -> bool {
+    key.len() == 32 && key.bytes().all(|ch| ch.is_ascii_hexdigit())
+}
+
+#[tauri::command]
+pub async fn wait_core_change(app: AppHandle, key: String, cursor: String) -> Result<Value, String> {
+    if !watch_key(&key) || cursor.len() > 100 || !cursor.bytes().all(|ch| ch.is_ascii_hexdigit() || ch == b'-') {
+        return Err("状态同步参数无效".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        request_impl(&app, "GET", &format!("/ui/changes?cursor={cursor}"), Value::Null, Some(&key))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn stop_core_watch(app: AppHandle, key: String) {
+    if watch_key(&key) {
+        if let Some(main) = app.try_state::<super::main_window::MainWindow>() {
+            main.cancel_core_watch(Some(&key));
+        }
+    }
 }
 
 #[tauri::command]
