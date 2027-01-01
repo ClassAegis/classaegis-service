@@ -88,6 +88,20 @@ internal static class Program
 
     internal static bool HasInputDesktop()
     {
+        // OpenInputDesktop can return the future input desktop of a disconnected
+        // session. Match Ability's WTSActive requirement before testing its name.
+        const int connectState = 8;
+        const int active = 0;
+        if (Protocol.Session == 0 ||
+            !WTSQuerySessionInformationW(IntPtr.Zero, Protocol.Session, connectState, out var state, out uint bytes))
+            return false;
+        try
+        {
+            if (state == IntPtr.Zero || bytes < sizeof(int) || Marshal.ReadInt32(state) != active)
+                return false;
+        }
+        finally { WTSFreeMemory(state); }
+
         IntPtr desktop = OpenInputDesktop(0, false, 1);
         if (desktop == IntPtr.Zero)
             return false;
@@ -99,6 +113,12 @@ internal static class Program
         }
         finally { _ = CloseDesktop(desktop); }
     }
+
+    [DllImport("wtsapi32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int infoClass, out IntPtr data, out uint bytes);
+    [DllImport("wtsapi32")]
+    private static extern void WTSFreeMemory(IntPtr data);
 
     [DllImport("user32")]
     private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);

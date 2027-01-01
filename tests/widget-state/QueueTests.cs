@@ -73,9 +73,21 @@ internal static class QueueTests
         Expect("failed", reopened.Handle(new Request("show", "deadline", spec)).Item!.State);
         Expect("expired", reopened.Handle(new Request("show", "expires", spec)).Item!.State);
         Expect(3, present);
+
+        Expect("starting", Show("before-lock").Item!.State);
+        Expect("queued", Show("wait-for-desktop").Item!.State);
+        desktop = false;
+        queue.Finish("before-lock", "dismissed");
+        queue.Advance();
+        Expect("queued", Get("wait-for-desktop").State);
+        Expect(4, present);
+        desktop = true;
+        queue.Advance();
+        Expect("starting", Get("wait-for-desktop").State);
+        Expect(5, present);
         queue.Stop();
         reopened.Stop();
-        Console.WriteLine("PASS: no input desktop, topology recovery inside deadline, duplicate render, timeout, expiry and persistent state.");
+        Console.WriteLine("PASS: unavailable desktop and reconnect, topology recovery inside deadline, duplicate render, timeout, expiry and persistent state.");
     }
 
     private sealed class TemporaryState : IDisposable
