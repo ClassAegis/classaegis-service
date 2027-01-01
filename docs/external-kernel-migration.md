@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # 外部内核迁移分支
 
+迁移分支的外围工作流单独产出 UI、框架依赖版 Widget、Ability、Launcher、Screen 和安装辅助程序，并附来源清单与原有许可。没有 Windows 安装包或第三方运行时。
+
 本分支用于核对外围组件和内核之间的边界。移除了旧 Core 入口及其设备注册、MQTT、调度、回执、UI 服务和持久任务实现，也移除了依赖旧内核的 Debug 和 Ctl。历史版本及许可仍可从原有 Git 引用获取。
 
 - Ability、Widget、Tauri/Vue、启动器、安装辅助程序和屏幕服务继续保留。保留 `internal/ipc`、通知和校园协议数据结构。安装侧兼容代码移至 `internal/legacyinstall`，其中包括 TOML 解析、Windows 服务探测和 DPAPI 交接。Wake-on-LAN 的输入校验仍在 Ability，实际传输能力仍依赖内核。
