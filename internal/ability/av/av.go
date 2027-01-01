@@ -130,7 +130,8 @@ func (e *Engine) Handle(msgId, msgType string, payload map[string]any, prog func
 	case "AV_SCAN":
 		return e.handleScan(msgId, payload, prog)
 	case "AV_STOP_SCAN":
-		return e.handleStopScan()
+		target, _ := payload["targetTaskId"].(string)
+		return e.handleStopScan(target)
 	case "AV_STATUS":
 		return e.handleStatus()
 	case "AV_DB_INFO":
@@ -171,6 +172,7 @@ func num(m map[string]any, key string) int64 {
 // scanRun tracks one running scan; counters are atomic, findings are
 // guarded by mu.
 type scanRun struct {
+	taskID        string
 	id            string
 	ctx           context.Context
 	cancel        context.CancelFunc

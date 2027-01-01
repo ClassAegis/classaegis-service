@@ -37,6 +37,7 @@ type Engine struct {
 
 // cleanRun tracks one running scan or clean pass.
 type cleanRun struct {
+	taskID  string
 	id      string
 	mode    string // scan | run
 	ctx     context.Context
@@ -131,7 +132,8 @@ func (e *Engine) Handle(msgId, msgType string, payload map[string]any, prog func
 	case "CLEAN_RUN":
 		return e.handleScanRun(msgId, payload, prog)
 	case "CLEAN_STOP":
-		return e.handleStop()
+		target, _ := payload["targetTaskId"].(string)
+		return e.handleStop(target)
 	case "CLEAN_STATUS":
 		return e.handleStatus()
 	default:
@@ -192,11 +194,11 @@ func (e *Engine) handleScanRun(msgId string, payload map[string]any, prog func(m
 	return e.execute(msgId, "run", payload, prog)
 }
 
-func (e *Engine) handleStop() (bool, string, string, map[string]any) {
+func (e *Engine) handleStop(target string) (bool, string, string, map[string]any) {
 	e.mu.Lock()
 	run := e.run
 	e.mu.Unlock()
-	if run == nil || !run.running.Load() {
+	if run == nil || !run.running.Load() || (target != "" && run.taskID != target) {
 		return false, "E_NO_SCAN", "no scan or clean is running", nil
 	}
 	run.cancel()
@@ -254,6 +256,7 @@ func (e *Engine) execute(msgId, mode string, payload map[string]any, prog func(m
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &cleanRun{
+		taskID:   msgId,
 		id:       newRunID(),
 		mode:     mode,
 		ctx:      ctx,

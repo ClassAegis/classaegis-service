@@ -25,6 +25,7 @@ func (e *Engine) handleScan(msgId string, payload map[string]any, prog func(map[
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &scanRun{
+		taskID:  msgId,
 		id:      newScanID(),
 		ctx:     ctx,
 		cancel:  cancel,
@@ -45,11 +46,11 @@ func (e *Engine) handleScan(msgId string, payload map[string]any, prog func(map[
 
 // handleStopScan cancels the running scan; the scan's own /execute call
 // then returns with cancelled=true in its summary.
-func (e *Engine) handleStopScan() (bool, string, string, map[string]any) {
+func (e *Engine) handleStopScan(target string) (bool, string, string, map[string]any) {
 	e.mu.Lock()
 	run := e.scan
 	e.mu.Unlock()
-	if run == nil || !run.running.Load() {
+	if run == nil || !run.running.Load() || (target != "" && run.taskID != target) {
 		return false, "E_NO_SCAN", "no scan is running", nil
 	}
 	run.cancel()
