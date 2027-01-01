@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ClassAegis/classaegis-service/internal/campus"
+	"github.com/ClassAegis/classaegis-service/internal/ipc"
 )
 
 type campusAgent struct {
@@ -31,6 +32,13 @@ type diagnosticReport struct {
 	RequestID string `json:"requestId"`
 	Summary   string `json:"summary"`
 	Report    string `json:"report"`
+}
+
+func (c *campusAgent) localExecution(id string) (ipc.LocalExecution, error) {
+	if reader, ok := c.exec.(localExecutionReader); ok {
+		return reader.localExecution(id)
+	}
+	return ipc.LocalExecution{State: "missing"}, nil
 }
 
 func (c *campusAgent) Execute(msgID, kind string, payload map[string]any) (bool, string, string, map[string]any) {

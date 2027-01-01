@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ClassAegis/classaegis-service/internal/ipc"
 )
@@ -44,20 +45,30 @@ type uiTask struct {
 	Code            string         `json:"code,omitempty"`
 	Message         string         `json:"message,omitempty"`
 	CancelRequested bool           `json:"cancelRequested"`
+	ResultTruncated bool           `json:"resultTruncated,omitempty"`
 }
 
 type uiTasks struct {
-	inventory func() (ipc.RegisterRequest, bool)
-	mu        sync.Mutex
-	tasks     map[string]*uiTask
-	order     []string
-	exec      Executor
+	inventory    func() (ipc.RegisterRequest, bool)
+	mu           sync.Mutex
+	tasks        map[string]*uiTask
+	order        []string
+	exec         Executor
+	dir          string
+	dirty        map[string]bool
+	recovery     map[string]time.Time
+	modified     chan struct{}
+	revision     uint64
+	storageError string
+	readOnly     bool
 }
 
-func newUITasks(exec Executor) *uiTasks { return &uiTasks{tasks: map[string]*uiTask{}, exec: exec} }
+func newUITasks(exec Executor) *uiTasks {
+	return &uiTasks{tasks: map[string]*uiTask{}, exec: exec, dirty: map[string]bool{}, recovery: map[string]time.Time{}, modified: make(chan struct{})}
+}
 
 func terminalUI(status string) bool {
-	return status == "SUCCESS" || status == "FAILED" || status == "CANCELLED"
+	return status == "SUCCESS" || status == "FAILED" || status == "CANCELLED" || status == "INTERRUPTED"
 }
 func uiFamily(typ string) string {
 	if typ == "AV_SCAN" {
@@ -70,12 +81,30 @@ func uiFamily(typ string) string {
 }
 
 func (q *uiTasks) start(typ string, payload map[string]any, confirmed bool) (*uiTask, error) {
+	return q.startWithID(typ, payload, confirmed, "")
+}
+
+func (q *uiTasks) startWithID(typ string, payload map[string]any, confirmed bool, id string) (*uiTask, error) {
+	if q.readOnly {
+		return nil, fmt.Errorf("E_TASK_STORAGE: 任务历史无法读取")
+	}
 	danger, ok := uiActions[typ]
 	if !ok {
 		return nil, fmt.Errorf("E_UNSUPPORTED_TYPE: 此操作尚未接入桌面程序")
 	}
 	if danger && !confirmed {
 		return nil, fmt.Errorf("E_CONFIRM_REQUIRED: 请先确认操作")
+	}
+	if id != "" && !ipc.ValidLocalTaskID(id) {
+		return nil, fmt.Errorf("E_PARAM: 任务编号格式错误")
+	}
+	if id != "" {
+		q.mu.Lock()
+		old, err := q.sameRequest(id, typ)
+		q.mu.Unlock()
+		if old != nil || err != nil {
+			return old, err
+		}
 	}
 	if q.inventory != nil {
 		reg, alive := q.inventory()
@@ -100,50 +129,70 @@ func (q *uiTasks) start(typ string, payload map[string]any, confirmed bool) (*ui
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if old, err := q.sameRequest(id, typ); old != nil || err != nil {
+		return old, err
+	}
 	for _, task := range q.tasks {
 		if !terminalUI(task.Status) && (task.Type == typ || (uiFamily(typ) != "" && uiFamily(task.Type) == uiFamily(typ))) {
 			return nil, fmt.Errorf("E_DEVICE_BUSY: 同类任务正在执行，请等待或取消")
 		}
 	}
-	if len(q.tasks) >= 100 {
-		for i, id := range q.order {
-			if terminalUI(q.tasks[id].Status) {
-				delete(q.tasks, id)
-				q.order = append(q.order[:i], q.order[i+1:]...)
-				break
-			}
-		}
-		if len(q.tasks) >= 100 {
-			return nil, fmt.Errorf("E_DEVICE_BUSY: 本地任务队列已满")
-		}
+	if len(q.tasks) >= 100 && !q.evict() {
+		return nil, fmt.Errorf("E_DEVICE_BUSY: 本地任务队列已满或无法清理历史")
 	}
-	var idBytes [16]byte
-	if _, err := rand.Read(idBytes[:]); err != nil {
-		return nil, err
+	if id == "" {
+		var idBytes [16]byte
+		if _, err := rand.Read(idBytes[:]); err != nil {
+			return nil, err
+		}
+		id = "ui-" + hex.EncodeToString(idBytes[:])
 	}
-	id := "ui-" + hex.EncodeToString(idBytes[:])
 	task := &uiTask{ID: id, Type: typ, Status: "EXECUTING", CreatedAt: NowMillis(), UpdatedAt: NowMillis()}
+	if err := q.save(task); err != nil {
+		return nil, fmt.Errorf("E_TASK_STORAGE: 无法保存任务，未启动执行: %w", err)
+	}
 	q.tasks[id] = task
 	q.order = append(q.order, id)
+	q.notify()
 	snapshot := *task
 	log.Printf("[ui] task=%s type=%s accepted confirmed=%v", id, typ, confirmed)
 	go q.run(id, typ, payload)
 	return &snapshot, nil
 }
 
+func (q *uiTasks) sameRequest(id, typ string) (*uiTask, error) {
+	if task := q.tasks[id]; task != nil {
+		if task.Type != typ {
+			return nil, fmt.Errorf("E_PARAM: 任务编号已用于其他操作")
+		}
+		copy := *task
+		return &copy, nil
+	}
+	return nil, nil
+}
+
 func (q *uiTasks) run(id, typ string, payload map[string]any) {
 	defer func() {
 		if recover() != nil {
-			q.finish(id, false, "E_FAILED", "能力服务执行异常", nil)
+			q.uncertain(id)
 		}
 	}()
 	ok, code, message, result := q.exec.Execute(id, typ, payload)
+	if _, recoverable := q.exec.(localExecutionReader); !ok && recoverable &&
+		(code == "E_TIMEOUT" || code == "E_ABILITY_OFFLINE" || code == "E_EXECUTION_UNCERTAIN") {
+		q.uncertain(id)
+		return
+	}
 	q.finish(id, ok, code, message, result)
 }
 
 func (q *uiTasks) finish(id string, ok bool, code, message string, result map[string]any) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.finishLocked(id, ok, code, message, result)
+}
+
+func (q *uiTasks) finishLocked(id string, ok bool, code, message string, result map[string]any) {
 	task := q.tasks[id]
 	task.Status = "FAILED"
 	if ok {
@@ -153,6 +202,12 @@ func (q *uiTasks) finish(id string, ok bool, code, message string, result map[st
 		task.Status = "CANCELLED"
 	}
 	task.Code, task.Message, task.Result, task.UpdatedAt = code, message, result, NowMillis()
+	if result["truncated"] == true {
+		task.ResultTruncated = true
+		task.Result = nil
+	}
+	delete(q.recovery, id)
+	q.commit(task)
 	log.Printf("[ui] task=%s type=%s status=%s code=%s", id, task.Type, task.Status, code)
 }
 
@@ -162,21 +217,34 @@ func (q *uiTasks) progress(id string, result map[string]any) bool {
 	defer q.mu.Unlock()
 	task, ok := q.tasks[id]
 	if ok && !terminalUI(task.Status) {
-		task.Progress, task.UpdatedAt = result, NowMillis()
+		if data, err := json.Marshal(result); err == nil && len(data) <= 8<<10 {
+			task.Progress, task.UpdatedAt = result, NowMillis()
+			if q.dir != "" {
+				q.dirty[id] = true
+			}
+			q.notify()
+		}
 	}
 	return ok || strings.HasPrefix(id, "ui-")
 }
 
 func (q *uiTasks) cancel(id string) error {
+	if q.readOnly {
+		return fmt.Errorf("E_TASK_STORAGE: 任务历史无法读取")
+	}
 	q.mu.Lock()
 	task, ok := q.tasks[id]
 	if !ok {
 		q.mu.Unlock()
-		return fmt.Errorf("E_TASK_NOT_FOUND: 任务不存在或已随 Core 重启清空")
+		return fmt.Errorf("E_TASK_NOT_FOUND: 任务不存在或已从历史清理")
 	}
 	if terminalUI(task.Status) {
 		q.mu.Unlock()
 		return nil
+	}
+	if task.Status == "RECOVERING" {
+		q.mu.Unlock()
+		return fmt.Errorf("E_TASK_UNCONFIRMED: 正在确认执行状态")
 	}
 	var stopType string
 	switch uiFamily(task.Type) {
@@ -194,11 +262,13 @@ func (q *uiTasks) cancel(id string) error {
 		return nil
 	}
 	task.CancelRequested = true
+	q.commit(task)
 	q.mu.Unlock()
-	ok, code, message, _ := q.exec.Execute(id+"-cancel", stopType, map[string]any{})
+	ok, code, message, _ := q.exec.Execute(id+"-cancel", stopType, map[string]any{"targetTaskId": id})
 	if !ok {
 		q.mu.Lock()
 		task.CancelRequested = false
+		q.commit(task)
 		q.mu.Unlock()
 		return fmt.Errorf("%s: %s", code, message)
 	}
@@ -245,23 +315,25 @@ func (q *uiTasks) register(mux *http.ServeMux, token string) {
 		switch r.Method {
 		case http.MethodGet:
 			q.mu.Lock()
-			defer q.mu.Unlock()
-			items := make([]*uiTask, 0, len(q.order))
+			items := make([]uiTask, 0, len(q.order))
 			for i := len(q.order) - 1; i >= 0; i-- {
-				items = append(items, q.tasks[q.order[i]])
+				items = append(items, *q.tasks[q.order[i]])
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": items})
+			storageError := q.storageError
+			q.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": items, "storageError": storageError})
 		case http.MethodPost:
 			var req struct {
 				Type      string         `json:"type"`
 				Payload   map[string]any `json:"payload"`
 				Confirmed bool           `json:"confirmed"`
+				RequestID string         `json:"requestId"`
 			}
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.Payload == nil {
 				http.Error(w, "invalid request", 400)
 				return
 			}
-			task, err := q.start(req.Type, req.Payload, req.Confirmed)
+			task, err := q.startWithID(req.Type, req.Payload, req.Confirmed, req.RequestID)
 			if err != nil {
 				w.WriteHeader(400)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})

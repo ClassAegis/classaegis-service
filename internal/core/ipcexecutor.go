@@ -59,9 +59,32 @@ func (e *IPCExecutor) Execute(msgId, msgType string, payload map[string]any) (bo
 
 	var out ipc.ExecuteResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		if ipc.ValidLocalTaskID(msgId) {
+			return false, "E_EXECUTION_UNCERTAIN", "ability response unavailable", nil
+		}
 		return false, "E_FAILED", "decode ability response failed: " + err.Error(), nil
 	}
 	return out.OK, out.Code, out.Message, out.Result
+}
+
+func (e *IPCExecutor) localExecution(id string) (ipc.LocalExecution, error) {
+	var out ipc.LocalExecution
+	if !ipc.ValidLocalTaskID(id) {
+		return out, errors.New("invalid local task ID")
+	}
+	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(ipc.AbilityPort)+"/ui/execution?id="+id, nil)
+	req.Header.Set(ipc.TokenHeader, e.token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return out, errors.New("ability execution status unavailable")
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, ipc.LocalTaskDataLimit+4096)).Decode(&out)
+	return out, err
 }
 
 func isNetTimeout(err error) bool {

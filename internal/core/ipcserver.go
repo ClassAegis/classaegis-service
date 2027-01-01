@@ -3,8 +3,10 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/ClassAegis/classaegis-service/internal/core/netops"
 	"github.com/ClassAegis/classaegis-service/internal/ipc"
+	"github.com/ClassAegis/classaegis-service/internal/platform"
 )
 
 // ServeIPC serves the core process loopback endpoints:
@@ -25,7 +28,20 @@ import (
 //   - GET  /status:   snapshot for the desktop UI
 func (a *Agent) ServeIPC(token string) error {
 	mux := http.NewServeMux()
-	ui := newUITasks(a.dispatcher.executor)
+	stateDir := platform.DataDir()
+	if serviceCredentialDir != "" {
+		stateDir = serviceCredentialDir
+	}
+	ui, err := openUITasks(a.dispatcher.executor, filepath.Join(stateDir, "ui-tasks"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err != nil {
+		log.Printf("[ui] task history unavailable: %v", err)
+		ui.readOnly = true
+		ui.storageError = "任务历史无法读取，暂时禁用任务提交"
+	} else {
+		go ui.maintain(ctx)
+	}
 	ui.inventory = a.inventory
 	ui.register(mux, token)
 	mux.HandleFunc("/register", func(rw http.ResponseWriter, r *http.Request) {
@@ -57,7 +73,7 @@ func (a *Agent) ServeIPC(token string) error {
 			return
 		}
 		var ev ipc.EventRequest
-		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil || ev.MsgID == "" {
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&ev); err != nil || ev.MsgID == "" {
 			http.Error(rw, "bad request", http.StatusBadRequest)
 			return
 		}
