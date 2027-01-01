@@ -5,15 +5,16 @@ import { taskState, startTask, refreshTasks, finished } from '../tasks'
 import { array, bytes } from '../workbenchData'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import Icon from './WorkbenchIcon.vue'
+import { duringWindowRequest, windowActive } from '../windowLifecycle'
 const query=ref(''),source=ref('all'),scope=ref('all'),sort=ref('name'),page=ref(1),selectedId=ref(''),submitting=ref(false),error=ref(''),activeAction=ref(''),brokenIcons=ref(new Set())
 const pageSize=12
 const latest=computed(()=>taskState.tasks.find(t=>t.type==='SOFTWARE_LIST'))
-const snapshot=computed(()=>taskState.tasks.find(t=>t.type==='SOFTWARE_LIST'&&t.status==='SUCCESS'))
+const snapshot=computed(()=>taskState.tasks.find(t=>t.type==='SOFTWARE_LIST'&&t.status==='SUCCESS'&&!t.resultTruncated))
 const result=computed(()=>snapshot.value?.result)
 const items=computed(()=>array(result.value?.items))
 const loading=computed(()=>submitting.value || (latest.value && !finished(latest.value)))
 const loaded=computed(()=>!!snapshot.value && Array.isArray(result.value?.items))
-const failure=computed(()=>error.value || (latest.value?.status==='FAILED' ? latest.value.message || '软件清单读取失败' : snapshot.value && !loaded.value ? 'Core 返回的软件清单格式错误' : ''))
+const failure=computed(()=>error.value || (['FAILED','INTERRUPTED'].includes(latest.value?.status) ? latest.value.message || '软件清单读取失败' : snapshot.value && !loaded.value ? 'Core 返回的软件清单格式错误' : ''))
 const desktop=computed(()=>items.value.filter(i=>i.source==='desktop').length)
 const store=computed(()=>items.value.filter(i=>i.source==='store').length)
 const sized=computed(()=>items.value.filter(i=>typeof i.estimatedSizeBytes==='number' && i.estimatedSizeBytes>=0))
@@ -35,22 +36,54 @@ function taskFor(id,type){return taskState.tasks.find(t=>t.type===type&&t.result
 async function runAction(item,type){
  if(activeAction.value)return
  if(type==='SOFTWARE_UNINSTALL'){
-  try{await ElMessageBox.confirm(`将启动「${item.name}」的整机卸载程序。卸载程序可能会再次询问确认，是否继续？`,'确认卸载',{type:'warning',confirmButtonText:'启动卸载程序',cancelButtonText:'取消',closeOnClickModal:false})}catch{return}
+  try {
+   await duringWindowRequest(() => ElMessageBox.confirm(`将启动「${item.name}」的整机卸载程序。卸载程序可能会再次询问确认，是否继续？`,'确认卸载',{type:'warning',confirmButtonText:'启动卸载程序',cancelButtonText:'取消',closeOnClickModal:false}))
+  } catch { return }
  }
  activeAction.value=`${type}:${item.id}`;error.value=''
  try{
   const submitted=await startTask(type,{id:item.id},type==='SOFTWARE_UNINSTALL')
-  let current=submitted
-  for(let n=0;n<40&&!finished(current);n++){await new Promise(resolve=>setTimeout(resolve,500));await refreshTasks();current=taskState.tasks.find(t=>t.id===submitted.id)||current}
-  if(!finished(current))throw Error('操作仍在执行，可稍后刷新查看结果')
+  const current = finished(submitted) ? submitted : await waitForResult(submitted.id)
+  if(!current)throw Error('操作仍在执行，可稍后刷新查看结果')
   if(current.status!=='SUCCESS')throw Error(current.message||'操作失败')
   ElMessage.success(type==='SOFTWARE_OPEN'?'已启动应用':'已启动卸载程序')
-  if(type==='SOFTWARE_UNINSTALL'){await new Promise(resolve=>setTimeout(resolve,1500));await refresh()}
+  if(type==='SOFTWARE_UNINSTALL'){
+   await new Promise(resolve=>setTimeout(resolve,1500))
+   if (windowActive.value) await refresh()
+   else refreshOnResume = true
+  }
  }catch(e){error.value=String(e?.message||e)}finally{activeAction.value=''}
 }
+function waitForResult(id) {
+ return new Promise(resolve => {
+  function complete(task) {
+   clearTimeout(timer)
+   stop()
+   resolve(task)
+  }
+  const stop = watch(() => taskState.tasks.find(task => task.id === id), task => {
+   if (task && finished(task)) complete(task)
+  })
+  const timer = setTimeout(() => complete(null), 20000)
+  const current = taskState.tasks.find(task => task.id === id)
+  if (current && finished(current)) complete(current)
+ })
+}
+let refreshOnResume = false
+watch(windowActive, active => {
+ if (!active || !refreshOnResume) return
+ refreshOnResume = false
+ refresh()
+})
 function iconFailed(id){brokenIcons.value=new Set([...brokenIcons.value,id])}
 watch([query,source,scope,sort,result],()=>{page.value=1})
-onMounted(async()=>{try{await refreshTasks()}catch(e){error.value=String(e?.message||e)};if(!latest.value||finished(latest.value))refresh()})
+onMounted(async()=>{
+ try { await refreshTasks() } catch(e) { error.value=String(e?.message||e) }
+ if (!latest.value || finished(latest.value)) {
+  if (windowActive.value) refresh()
+  else refreshOnResume = true
+ }
+})
 </script>
 
 <template>
