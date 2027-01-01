@@ -19,11 +19,12 @@ import (
 )
 
 type campusAgent struct {
-	agent        *Agent
-	exec         Executor
-	root         string
-	mu           sync.Mutex
-	diagnosticMu sync.Mutex
+	agent                *Agent
+	exec                 Executor
+	root                 string
+	mu                   sync.Mutex
+	diagnosticMu         sync.Mutex
+	nextWidgetAckCleanup time.Time
 }
 type diagnosticReport struct {
 	ReportID  string `json:"reportId"`
@@ -86,7 +87,10 @@ func (c *campusAgent) Execute(msgID, kind string, payload map[string]any) (bool,
 		}
 		return true, "", "", map[string]any{"reportId": report.ReportID, "queued": true}
 	}
-	managed := kind == "SEND_MESSAGE" && campus.ValidID(str(payload, "notificationId")) && c.agent.cfg.Agent.CampusURL != ""
+	managed := kind == "SEND_MESSAGE" && campus.ValidID(str(payload, "notificationId"))
+	if managed && c.agent.cfg.Agent.CampusURL == "" {
+		return false, "E_NOTIFICATION_CHECK", "未配置校园服务端，无法核验通知目标", nil
+	}
 	if managed {
 		if expires := getInt(payload, "expiresAt", 0); expires <= time.Now().UnixMilli() {
 			if err := campus.Record(c.root, msgID, "EXPIRED", time.Now().UnixMilli()); err != nil {
@@ -97,11 +101,27 @@ func (c *campusAgent) Execute(msgID, kind string, payload map[string]any) (bool,
 		if err := campus.Record(c.root, msgID, "RECEIVED", time.Now().UnixMilli()); err != nil {
 			return false, "E_NOTIFICATION_STORAGE", err.Error(), nil
 		}
+		var check struct {
+			Allowed bool `json:"allowed"`
+		}
+		err := c.request("/notification-check", map[string]string{"msgId": msgID, "notificationId": str(payload, "notificationId")}, &check)
+		if err != nil || !check.Allowed {
+			if recordErr := campus.Record(c.root, msgID, "FAILED", time.Now().UnixMilli()); recordErr != nil {
+				return false, "E_NOTIFICATION_STORAGE", recordErr.Error(), nil
+			}
+			if err != nil {
+				return false, "E_NOTIFICATION_CHECK", "无法核验通知目标，请检查校园服务端连接及版本", nil
+			}
+			return false, "E_NOTIFICATION_REVOKED", "通知已撤销、过期或目标已变更", nil
+		}
 	}
 	ok, code, message, result := c.exec.Execute(msgID, kind, payload)
 	if managed {
 		state := ""
-		if !ok {
+		if !ok && code == "E_NOTIFICATION_EXPIRED" {
+			state = "EXPIRED"
+		} else if !ok && code != "E_WIDGET_UNAVAILABLE" && code != "E_WIDGET_RENDER" &&
+			code != "E_ABILITY_OFFLINE" && code != "E_TIMEOUT" && code != "E_EXECUTION_UNCERTAIN" {
 			state = "FAILED"
 		} else if delivery, _ := result["delivery"].(string); delivery == "submitted_to_windows" {
 			state = "SUBMITTED"
@@ -146,6 +166,12 @@ func (c *campusAgent) cycle() {
 	}
 	if err := c.flushEvents(); err != nil {
 		log.Printf("[campus] notification events: %v", err)
+	}
+	if time.Now().After(c.nextWidgetAckCleanup) {
+		if err := campus.PruneWidgetAcknowledgements(c.root, time.Now()); err != nil {
+			log.Printf("[campus] Widget acknowledgement cleanup: %v", err)
+		}
+		c.nextWidgetAckCleanup = time.Now().Add(time.Hour)
 	}
 	if err := c.flushReports(); err != nil {
 		log.Printf("[campus] diagnostic reports: %v", err)
@@ -258,6 +284,19 @@ func (c *campusAgent) flushEvents() error {
 			}
 			continue
 		}
+		tracked := campus.IsWidgetEvent(item.Path)
+		if tracked {
+			acknowledged, err := campus.HasWidgetAcknowledgement(c.root, item.Path)
+			if err != nil {
+				return err
+			}
+			if acknowledged {
+				if err = os.Remove(item.Path); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		var ack struct {
 			Accepted []string `json:"accepted"`
 		}
@@ -273,6 +312,11 @@ func (c *campusAgent) flushEvents() error {
 		}
 		if len(ack.Accepted) != 1 || ack.Accepted[0] != event.EventID {
 			return fmt.Errorf("unexpected notification acknowledgement")
+		}
+		if tracked {
+			if err = campus.AcknowledgeWidgetEvent(c.root, item.Path, event); err != nil {
+				return err
+			}
 		}
 		if err = os.Remove(item.Path); err != nil {
 			return err

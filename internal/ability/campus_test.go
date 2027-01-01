@@ -3,9 +3,11 @@ package ability
 
 import (
 	"encoding/json"
+	"errors"
 	"github.com/ClassAegis/classaegis-service/internal/campus"
 	"github.com/ClassAegis/classaegis-service/internal/notification"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -80,5 +82,33 @@ func TestNotificationObserverPersistsActualHumanAcknowledgement(t *testing.T) {
 	json.Unmarshal(items[0].Data, &event)
 	if event.MsgID != msg || event.State != "ACKNOWLEDGED" {
 		t.Fatalf("bad human event: %+v", event)
+	}
+}
+
+type audioProbe struct {
+	campusPlatform
+	missing bool
+}
+
+func (p *audioProbe) AudioState() (int, bool, error) {
+	if p.missing {
+		return 0, false, errors.New("no output")
+	}
+	return 50, false, nil
+}
+
+func TestAudioInventoryRecovers(t *testing.T) {
+	p := &audioProbe{}
+	host := NewHost("", nil)
+	if err := host.Register(NewDesktop(p)); err != nil {
+		t.Fatal(err)
+	}
+	for _, missing := range []bool{false, true, false} {
+		p.missing = missing
+		inv := host.Inventory()
+		t.Log("missing", missing, inv.Health["audio"], inv.Unavailable["AUDIO_SET_VOLUME"])
+		if slices.Contains(inv.Capabilities, "AUDIO_SET_VOLUME") == missing || (inv.Health["audio"] != "") == missing || (inv.Unavailable["AUDIO_SET_VOLUME"] != "") != missing || !slices.Contains(inv.Capabilities, "SEND_MESSAGE") {
+			t.Fatal(inv)
+		}
 	}
 }

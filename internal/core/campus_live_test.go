@@ -86,12 +86,42 @@ func TestLiveCampusSP(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("signed message never reached renderer")
 	}
+	// Capture the simulated renderer's business events. After the first
+	// upload, put those same IDs into the Widget queue as if the original
+	// acknowledgements never reached our local journal.
+	root := agent.campus.root
+	before, err := campus.Pending(filepath.Join(root, "events"), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var widgetEvents [2]campus.Event
+	for _, item := range before {
+		var event campus.Event
+		if err := json.Unmarshal(item.Data, &event); err != nil {
+			t.Fatal(err)
+		}
+		switch event.State {
+		case "DISPLAYED":
+			widgetEvents[0] = event
+		case "ACKNOWLEDGED":
+			widgetEvents[1] = event
+		}
+	}
+	if widgetEvents[0].EventID == "" || widgetEvents[1].EventID == "" || widgetEvents[0].MsgID != widgetEvents[1].MsgID {
+		t.Fatalf("renderer did not record the expected event pair: %v", widgetEvents)
+	}
 	// Response acknowledgements are required before removing either queue.
 	if err = agent.campus.flushEvents(); err != nil {
 		t.Fatal("notification upload", err)
 	}
 	if err = agent.campus.flushReports(); err != nil {
 		t.Fatal("diagnostic upload", err)
+	}
+	started := time.Now().UnixMilli()
+	for i, event := range widgetEvents {
+		if err := campus.EnqueueWidgetEvent(root, started, i+1, event); err != nil {
+			t.Fatal(err)
+		}
 	}
 	restarted, err := NewAgent(cfg, exec, "windows-contract-test")
 	if err != nil {
@@ -106,6 +136,11 @@ func TestLiveCampusSP(t *testing.T) {
 	if err = restarted.campus.flushReports(); err != nil {
 		t.Fatal(err)
 	}
+	acks, err := os.ReadDir(filepath.Join(root, "events", "acknowledged"))
+	if err != nil || len(acks) != len(widgetEvents) {
+		t.Fatalf("Java did not acknowledge both Widget replay IDs: %d %v", len(acks), err)
+	}
+	t.Log("real Java endpoint accepted both repeated event IDs and Core recorded the Widget acknowledgements")
 	// MQTT is intentionally absent in this contract test. Pass the real Core
 	// receipts back to Java's production receipt handler for final assertions.
 	data, err := json.Marshal(restarted.receipts.items)

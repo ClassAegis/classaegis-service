@@ -8,11 +8,85 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ClassAegis/classaegis-service/internal/campus"
 )
+
+func TestWidgetHandoffSurvivesAcknowledgementLossAndRestart(t *testing.T) {
+	var calls atomic.Int32
+	msg := campus.ID()
+	display := campus.Event{EventID: campus.ID(), MsgID: msg, State: "DISPLAYED", TS: 1}
+	closeEvent := campus.Event{EventID: campus.ID(), MsgID: msg, State: "CLOSED", TS: 2}
+	started := time.Now().UnixMilli()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Events []campus.Event `json:"events"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Events) != 1 {
+			t.Error("unexpected request")
+			w.WriteHeader(400)
+			return
+		}
+		item := body.Events[0]
+		switch calls.Add(1) {
+		case 1:
+			if item != display {
+				t.Errorf("display must arrive first: %+v", item)
+			}
+			// Server has accepted the event, but the transport loses its reply.
+			c, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = c.Close()
+			return
+		case 2:
+			if item != display {
+				t.Errorf("retry changed identity or timestamp: %+v", item)
+			}
+		case 3:
+			if item != closeEvent {
+				t.Errorf("wrong terminal event: %+v", item)
+			}
+		default:
+			t.Errorf("event sent again after durable acknowledgement: %+v", item)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"accepted": []string{item.EventID}})
+	}))
+	defer server.Close()
+	a := campusTestAgent(t, server.URL, nil)
+	root := a.campus.root
+	if err := campus.EnqueueWidgetEvent(root, started, 1, display); err != nil {
+		t.Fatal(err)
+	}
+	if err := campus.EnqueueWidgetEvent(root, started, 2, closeEvent); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.campus.flushEvents(); err == nil {
+		t.Fatal("missing confirmation treated as success")
+	}
+	restarted := &campusAgent{agent: a, root: root}
+	if err := restarted.flushEvents(); err != nil {
+		t.Fatal(err)
+	}
+	if err := campus.EnqueueWidgetEvent(root, started, 1, display); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.flushEvents(); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected one retry, got %d requests", calls.Load())
+	}
+	acks, err := os.ReadDir(filepath.Join(root, "events", "acknowledged"))
+	if err != nil || len(acks) != 2 {
+		t.Fatalf("lost local receipts: %d %v", len(acks), err)
+	}
+}
 
 func campusTestAgent(t *testing.T, endpoint string, exec Executor) *Agent {
 	t.Helper()

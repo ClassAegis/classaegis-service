@@ -7,6 +7,7 @@ package ability
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,6 +124,13 @@ func (h *Host) ExecuteCommand(msgId, msgType string, payload map[string]any) (bo
 // commands arriving on other goroutines.
 func (h *Host) Serve() error {
 	mux := http.NewServeMux()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, module := range h.abilities {
+		if desktop, ok := module.(*desktopAbility); ok && desktop.messages.UsesWidget() {
+			go desktop.runWidgetObserver(ctx)
+		}
+	}
 	mux.HandleFunc("GET /capabilities", func(w http.ResponseWriter, r *http.Request) {
 		if !ipc.CheckToken(r, h.token) {
 			http.Error(w, "forbidden", 403)

@@ -96,10 +96,12 @@ func (d *desktopAbility) messageObserver(msgID string, payload map[string]any) f
 	if !campus.ValidID(fieldStr(payload, "notificationId")) {
 		return nil
 	}
+	displayed := false
 	return func(snapshot notification.Snapshot) error {
 		state := ""
 		switch snapshot.State {
 		case "displayed":
+			displayed = true
 			state = "DISPLAYED"
 		case "acknowledged":
 			state = "ACKNOWLEDGED"
@@ -110,6 +112,10 @@ func (d *desktopAbility) messageObserver(msgID string, payload map[string]any) f
 		case "closed":
 			state = "CLOSED"
 		case "failed":
+			// A Widget failure can occur after the queue accepted delivery.
+			if !displayed && !d.messages.UsesWidget() {
+				return nil
+			}
 			state = "FAILED"
 		default:
 			return nil

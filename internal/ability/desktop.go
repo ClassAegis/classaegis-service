@@ -4,10 +4,14 @@ package ability
 import (
 	"encoding/base64"
 	"encoding/json"
-	"github.com/ClassAegis/classaegis-service/internal/campus"
-	"github.com/ClassAegis/classaegis-service/internal/notification"
+	"errors"
+	"os"
 	"sync"
 	"time"
+
+	"github.com/ClassAegis/classaegis-service/internal/campus"
+	"github.com/ClassAegis/classaegis-service/internal/ipc"
+	"github.com/ClassAegis/classaegis-service/internal/notification"
 
 	"github.com/ClassAegis/classaegis-service/internal/platform"
 )
@@ -15,11 +19,12 @@ import (
 // desktopAbility is the built-in desktop capability module: the five M0
 // commands executed via the platform adapter.
 type desktopAbility struct {
-	p          platform.Platform
-	stream     *streamPlayer
-	messages   *notification.Manager
-	configMu   sync.Mutex
-	campusRoot string
+	p             platform.Platform
+	stream        *streamPlayer
+	messages      *notification.Manager
+	configMu      sync.Mutex
+	observationMu sync.Mutex
+	campusRoot    string
 }
 
 // NewDesktop returns the built-in desktop ability backed by a platform.
@@ -37,10 +42,90 @@ func NewDesktopWithBackend(p platform.Platform, mpvPath string, backend notifica
 	return &desktopAbility{p: p, stream: newStreamPlayer(mpvPath), messages: notification.New(backend), campusRoot: campus.Root()}
 }
 
+func (d *desktopAbility) CheckHealth(reg *ipc.RegisterRequest) {
+	reason := "无法检测默认音频输出"
+	if audio, ok := d.p.(interface{ AudioState() (int, bool, error) }); ok {
+		if _, _, err := audio.AudioState(); err == nil {
+			reg.Health["audio"] = "默认音频输出可用"
+			return
+		}
+		reason = "默认音频输出不可用，请检查音箱连接及 Windows 音频服务"
+	}
+	for _, command := range []string{"SET_VOLUME", "AUDIO_SET_VOLUME", "AUDIO_SET_MUTE", "AUDIO_VOICE_MESSAGE", "PLAY_BELL", "PLAY_LISTENING_LOCAL"} {
+		reg.Unavailable[command] = reason
+	}
+}
+
 func (d *desktopAbility) Name() string { return "desktop" }
 
 func (d *desktopAbility) Types() []string {
 	return []string{"LOCK_SCREEN", "UNLOCK_SCREEN", "SEND_MESSAGE", "MESSAGE_STATUS", "MESSAGE_CLOSE", "SET_VOLUME", "REBOOT", "SHUTDOWN", "PLAY_BELL", "PLAY_LISTENING_LOCAL", "SHOW_COUNTDOWN", "AUDIO_SET_VOLUME", "AUDIO_SET_MUTE", "AUDIO_VOICE_MESSAGE", "CAMERA_CAPTURE_START", "CAMERA_CAPTURE_STOP", "CAMERA_STATUS", "DISPLAY_SET_MODE", "APP_LAUNCH", "STREAM_START", "STREAM_STOP", "STREAM_STATUS", "CONFIGURATION_APPLY", "CONFIGURATION_STATUS"}
+}
+
+func notificationFailure(err error) (bool, string, string, map[string]any) {
+	var widgetErr *notification.WidgetError
+	if errors.As(err, &widgetErr) {
+		return false, widgetErr.Code, widgetErr.Message, nil
+	}
+	return false, "E_FAILED", err.Error(), nil
+}
+
+func (d *desktopAbility) sendMessage(id string, payload map[string]any, countdown bool) (bool, string, string, map[string]any) {
+	// Do not change the signed payload in place.
+	fields := make(map[string]any, len(payload))
+	for key, value := range payload {
+		fields[key] = value
+	}
+	if err := d.messagePolicy(fields); err != nil {
+		return false, err.Error(), "notification blocked by expiry or policy", nil
+	}
+	spec, err := notification.Parse(fields)
+	if err != nil {
+		return false, "E_PARAM", err.Error(), nil
+	}
+	if countdown {
+		spec.Mode = "countdown"
+	}
+	if spec.Mode != "toast" || d.messages.UsesWidget() {
+		var observer func(notification.Snapshot) error
+		var observation string
+		if campus.ValidID(fieldStr(fields, "notificationId")) {
+			if d.messages.UsesWidget() && campus.ValidID(id) {
+				scope, err := d.messages.WidgetScope()
+				if err != nil {
+					return notificationFailure(err)
+				}
+				observation, err = d.trackWidgetMessage(scope, id)
+				if err != nil {
+					return false, "E_NOTIFICATION_STORAGE", err.Error(), nil
+				}
+			} else {
+				observer = d.messageObserver(id, fields)
+			}
+		}
+		item, err := d.messages.ShowObserved(id, spec, observer)
+		if err != nil {
+			var widgetErr *notification.WidgetError
+			if observation != "" && errors.As(err, &widgetErr) {
+				switch widgetErr.Code {
+				case "E_PARAM", "E_NO_INTERACTIVE_DESKTOP", "E_NOTIFICATION_EXPIRED", "E_NOTIFICATION_QUEUE_FULL":
+					d.observationMu.Lock()
+					_ = os.Remove(observation)
+					d.observationMu.Unlock()
+				}
+			}
+			return notificationFailure(err)
+		}
+		result := map[string]any{"notification": item, "delivery": item.State, "readConfirmed": item.State == "acknowledged"}
+		if item.State == "failed" {
+			return false, "E_WIDGET_RENDER", "桌面通知未能展示或已中断", result
+		}
+		return true, "", "", result
+	}
+	if err := d.p.Notify(spec.Title, spec.Body, spec.TTLSeconds); err != nil {
+		return false, "E_PLATFORM_UNSUPPORTED", err.Error(), nil
+	}
+	return true, "", "", map[string]any{"delivery": "submitted_to_windows", "readConfirmed": false}
 }
 
 // Handle executes one of the five desktop commands via the platform.
@@ -53,7 +138,7 @@ func (d *desktopAbility) Handle(msgId, msgType string, payload map[string]any, p
 		if err != nil {
 			return false, "E_PARAM", err.Error(), nil
 		}
-		return d.Handle(msgId, "SEND_MESSAGE", display, prog)
+		return d.sendMessage(msgId, display, d.messages.UsesWidget())
 	case "CONFIGURATION_APPLY", "CONFIGURATION_STATUS":
 		return d.campusConfiguration(msgType, payload)
 	case "STREAM_START":
@@ -79,32 +164,13 @@ func (d *desktopAbility) Handle(msgId, msgType string, payload map[string]any, p
 			return false, "E_FAILED", err.Error(), nil
 		}
 	case "SEND_MESSAGE":
-		// Payload belongs to this execution; don't change the signed map in place.
-		copyPayload := make(map[string]any, len(payload))
-		for key, value := range payload {
-			copyPayload[key] = value
-		}
-		payload = copyPayload
-		if err := d.messagePolicy(payload); err != nil {
-			return false, err.Error(), "notification blocked by expiry or policy", nil
-		}
-		spec, err := notification.Parse(payload)
-		if err != nil {
-			return false, "E_PARAM", err.Error(), nil
-		}
-		if spec.Mode != "toast" {
-			item, err := d.messages.ShowObserved(msgId, spec, d.messageObserver(msgId, payload))
-			if err != nil {
-				return false, "E_FAILED", err.Error(), nil
-			}
-			return true, "", "", map[string]any{"notification": item, "delivery": "displayed", "readConfirmed": false}
-		}
-		if err := d.p.Notify(spec.Title, spec.Body, spec.TTLSeconds); err != nil {
-			return false, "E_PLATFORM_UNSUPPORTED", err.Error(), nil
-		}
-		return true, "", "", map[string]any{"delivery": "submitted_to_windows", "readConfirmed": false}
+		return d.sendMessage(msgId, payload, false)
 	case "MESSAGE_STATUS":
-		return true, "", "", map[string]any{"items": d.messages.List()}
+		items, err := d.messages.Status()
+		if err != nil {
+			return notificationFailure(err)
+		}
+		return true, "", "", map[string]any{"items": items}
 	case "MESSAGE_CLOSE":
 		id := fieldStr(payload, "id")
 		if id == "" {
@@ -112,7 +178,7 @@ func (d *desktopAbility) Handle(msgId, msgType string, payload map[string]any, p
 		}
 		item, err := d.messages.Close(id)
 		if err != nil {
-			return false, "E_FAILED", err.Error(), nil
+			return notificationFailure(err)
 		}
 		return true, "", "", map[string]any{"notification": item}
 	case "SET_VOLUME":
