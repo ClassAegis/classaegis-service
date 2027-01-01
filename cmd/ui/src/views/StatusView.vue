@@ -15,7 +15,7 @@ const deviceLabel = computed(() => {
   return sn ? preferences.value.maskDeviceId ? '••••••••' : String(sn) : '暂未读取'
 })
 
-const phase = computed(() => !loaded.value ? 'loading' : error.value || !status.value ? 'offline' : (status.value.connected || status.value.localOnly) && status.value.abilityAlive && status.value.capabilities?.length && !Object.keys(status.value.unavailable || {}).length ? 'ok' : 'partial')
+const phase = computed(() => !loaded.value ? 'loading' : error.value || !status.value ? 'offline' : (status.value.connected || status.value.localOnly) && status.value.abilityAlive && status.value.capabilities?.length && status.value.health?.audio && status.value.health?.clamav && !Object.keys(status.value.unavailable || {}).length ? 'ok' : 'partial')
 const state = computed(() => ({
   loading: { label: '正在了解您的设备', note: '正在读取本机服务与连接状态。', badge: '读取中', icon: Refresh },
   ok: { label: '设备运行状态良好', note: status.value?.localOnly ? '本机服务已就绪，当前未配置云平台连接。' : '核心服务、连接通道与能力服务均已就绪。', badge: '运行正常', icon: CircleCheck },
@@ -28,7 +28,7 @@ const serviceRows = computed(() => {
   return [
     { label:'核心服务', detail: known ? '本机服务响应正常' : loaded.value ? '无法连接本机核心服务' : '正在读取', tone:known?'ok':loaded.value?'offline':'loading', value:known?'正常':loaded.value?'不可达':'检查中', icon:ShieldIcon },
     { label:'连接通道', detail:known ? status.value.localOnly?'本地模式，云平台尚未配置':status.value.connected?'设备连接已建立':'等待连接管理端':'核心服务就绪后检查', tone:known ? (status.value.localOnly || status.value.connected)?'ok':'partial':'loading', value:known ? status.value.localOnly?'本地模式':status.value.connected?'已连接':'未连接':'待检查', icon:Connection },
-    { label:'能力服务', detail:known ? status.value.abilityAlive?`已识别 ${status.value.capabilities?.length || 0} 项可用指令`:'请检查能力服务是否启动':'核心服务就绪后检查', tone:known ? status.value.abilityAlive?'ok':'partial':'loading', value:known ? status.value.abilityAlive?'运行中':'未就绪':'待检查', icon:Monitor },
+    { label:'能力服务', detail:known ? status.value.abilityAlive?`已识别 ${status.value.capabilities?.length || 0} 项可用指令`:(status.value.unavailable?.ABILITY || '请检查能力服务是否启动'):'核心服务就绪后检查', tone:known ? status.value.abilityAlive?'ok':'partial':'loading', value:known ? status.value.abilityAlive?'运行中':'未就绪':'待检查', icon:Monitor },
   ]
 })
 const quickActions = [
@@ -63,7 +63,8 @@ async function selfCheck() {
       <section class="check-results" aria-labelledby="check-results-title"><div class="overview-section-title"><h2 id="check-results-title">运行检查</h2><span>共 3 项</span></div><div class="checks-panel"><div v-for="row in serviceRows" :key="row.label" class="check-row"><el-icon class="check-row-icon"><component :is="row.icon" /></el-icon><div><strong>{{ row.label }}</strong><small>{{ row.detail }}</small></div><span class="check-result" :class="row.tone"><i></i>{{ row.value }}</span></div></div></section>
       <section class="home-shortcuts" aria-labelledby="home-shortcuts-title"><div class="overview-section-title"><h2 id="home-shortcuts-title">常用功能</h2><span>按需维护</span></div><div class="shortcut-panel"><button v-for="action in quickActions" :key="action.id" type="button" :disabled="!!unavailable(action.id)" @click="emit('navigate',action.id)"><el-icon class="shortcut-icon"><component :is="action.icon" /></el-icon><span><strong>{{ action.label }}</strong><small>{{ unavailable(action.id) || action.note }}</small></span><el-icon class="shortcut-arrow"><ArrowRight /></el-icon></button></div></section>
     </div>
-    <p class="checkup-scope">{{ status?.unavailable?.AV_SCAN || (status?.capabilities?.includes('AV_SCAN') ? '杀毒引擎就绪' : '杀毒引擎未就绪') }} · {{ unavailable('cleanup') ? '清理服务未就绪' : '清理服务就绪' }} · {{ status?.capabilities?.includes('SEND_MESSAGE') ? '通知服务就绪' : '通知服务未就绪' }}</p>
+    <p class="checkup-scope">音频 · {{ status?.unavailable?.ABILITY || status?.unavailable?.AUDIO_SET_VOLUME || status?.health?.audio || '待检查' }}<br>
+      病毒库 · {{ status?.unavailable?.ABILITY || status?.unavailable?.AV_SCAN || status?.health?.clamav || '待检查' }}<br>{{ unavailable('cleanup') ? '清理服务未就绪' : '清理服务就绪' }} · {{ status?.capabilities?.includes('SEND_MESSAGE') ? '通知服务就绪' : '通知服务未就绪' }}</p>
   </div>
 </template>
 
