@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>../ui/build/icon.ico</ApplicationIcon>
+    <Version>0.1.18</Version>
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <Product>课佑管家</Product>
+    <Description>课佑桌面通知</Description>
+  </PropertyGroup>
+  <Target Name="PublishRuntimeLicenses" AfterTargets="Publish" Condition="'$(SelfContained)' == 'true'">
+    <ItemGroup>
+      <DotNetRuntime Include="@(ResolvedRuntimePack)" Condition="'%(ResolvedRuntimePack.NuGetPackageId)' == 'Microsoft.NETCore.App.Runtime.win-x64'" />
+      <WindowsRuntime Include="@(ResolvedRuntimePack)" Condition="'%(ResolvedRuntimePack.NuGetPackageId)' == 'Microsoft.WindowsDesktop.App.Runtime.win-x64'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(DotNetRuntime->'%(PackageDirectory)/LICENSE.TXT')" DestinationFiles="$(PublishDir)licenses/dotnet-LICENSE.txt" />
+    <Copy SourceFiles="@(DotNetRuntime->'%(PackageDirectory)/THIRD-PARTY-NOTICES.TXT')" DestinationFiles="$(PublishDir)licenses/dotnet-THIRD-PARTY-NOTICES.txt" />
+    <Copy SourceFiles="@(WindowsRuntime->'%(PackageDirectory)/LICENSE')" DestinationFiles="$(PublishDir)licenses/windowsdesktop-LICENSE.txt" />
+  </Target>
+</Project>
