@@ -20,6 +20,9 @@ Qt liveClient executable is produced by the current ClassAegis source tree.
 Microsoft Edge WebView2 Evergreen Runtime is bundled by Tauri as the official
 Microsoft offline installer and is subject to Microsoft's own license terms.
 
+ClassAegisWidget ships the x64 .NET and Windows Desktop runtime packs.
+See bin/widget/licenses for the runtime license and third-party notices.
+
 Vulkan Loader x64 1.4.341.0 (Apache-2.0; see Vulkan-LICENSE.txt)
 Source: https://github.com/KhronosGroup/Vulkan-Loader/tree/v1.4.341
 Binary source: this build host's Windows System32/vulkan-1.dll, distributed

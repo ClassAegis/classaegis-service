@@ -36,6 +36,8 @@ try {
     & go build -trimpath -ldflags $flags -o (Join-Path $binRoot $target.Name) $target.Package
     if ($LASTEXITCODE -ne 0) { throw "Build failed: $($target.Name)" }
   }
+  & dotnet.exe publish (Join-Path $repoRoot 'cmd\widget\ClassAegisWidget.csproj') -c Release -r win-x64 --self-contained true -o (Join-Path $binRoot 'widget') -p:DebugType=None -p:NuGetAudit=false
+  if ($LASTEXITCODE -ne 0) { throw 'Build failed: ClassAegisWidget.exe' }
   Copy-Item (Join-Path $repoRoot 'conf\config.example.toml') (Join-Path $confRoot 'config.example.toml')
   Copy-Item (Join-Path $repoRoot 'conf\av-signatures.example.json'), (Join-Path $repoRoot 'conf\popup-rules.example.json') $confRoot
   Copy-Item (Join-Path $MpvRoot 'mpv.exe'), (Join-Path $MpvRoot 'd3dcompiler_43.dll'), (Join-Path $MpvRoot 'vulkan-1.dll') $binRoot
@@ -62,6 +64,10 @@ try {
     'ClassAegisCtl.exe',
     'ClassAegisDebug.exe',
     'ClassAegisScreen.exe',
+    'widget\ClassAegisWidget.exe',
+    'widget\hostfxr.dll',
+    'widget\PresentationFramework.dll',
+    'widget\licenses\dotnet-LICENSE.txt',
     'mpv.exe',
     'd3dcompiler_43.dll',
     'vulkan-1.dll'
