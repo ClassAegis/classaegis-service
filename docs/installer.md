@@ -1,7 +1,21 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Windows 完整安装包
 
-版本 0.1.14，Windows 10/11 x64。NSIS 安装向导包含：
+**测试包、禁止外发**
+
+版本 0.1.20，适用于 Windows 10/11 x64。
+
+## 0.1.20 校内通知联调
+
+校园管理端支持定向发送通知及查询终端状态。Core 通过 MQTT 接收命令并上报执行回执，重连时可通过 HTTP 补拉未过期的待处理命令。Widget 的展示、已阅、关闭及到期事件由 Ability 和 Core 经校内 HTTP 接口上报。命令执行成功只表示终端已处理命令，人工已阅以通知事件为准。
+
+## 0.1.19 本地任务和通知恢复
+
+本地任务按原 ID 持久化。Core 重启后向 Ability 核对状态，无法确认的执行不会自动重跑。主窗口可见时通过状态推送获取变化，重连时补快照。Widget 和 Ability 的通知事件在确认前保留，Core 可在网络恢复后补传。
+
+## 0.1.18 独立桌面通知
+
+安装包包含 `bin\widget\ClassAegisWidget.exe` 及其 x64 .NET 和 WPF 运行文件。Widget 在交互式用户登录时启动，退出后可由下一条通知按需启动。主界面收起或释放 WebView2 时，Widget 仍能显示通知。安装维护按目标安装路径停止 Widget，卸载删除其登录启动项，用户 Widget 状态保留在本地用户配置目录。完整通知状态与显示器选项见 [消息通知协议](design-messages.md)。
 
 ## 0.1.14 开源许可与社区文档
 
@@ -36,7 +50,7 @@
 自定义图标：在 `cmd/ui` 中执行 `npm run icons -- -Source "D:\assets\my-logo.png"`，会保持原图比例生成多尺寸 PNG 和 ICO，再执行 `npm run dist:service`。默认图源为 `build/icons/icon.png`，推荐透明背景、至少 512×512 的 PNG；托盘使用生成的 32×32 PNG。
 
 - ClassAegisService.exe：当前 Vue + Tauri 界面。
-- 工具箱消息通知：普通公告、跑马灯、打字机、闪烁、全屏与原有系统 Toast；支持倒计时、状态和远程关闭。WPF 渲染脚本内嵌 Ability，无需额外安装参考项目。
+- bin/widget/ClassAegisWidget.exe：处理普通公告、跑马灯、打字机、闪烁、全屏、提醒横幅和倒计时，支持状态查询和远程关闭。
 - bin/ClassAegisCore.exe、ClassAegisAbility.exe、ClassAegisLauncher.exe：核心、能力宿主及守护启动器。
 - bin/ClassAegisCtl.exe、ClassAegisDebug.exe：命令行与一体化调试工具。
 - bin/ClassAegisScreen.exe：需要本机用户确认的限时屏幕预览程序，按需启动。
@@ -54,18 +68,21 @@
 
 ## 安装与部署
 
+0. 仅限 0.1.20 内部测试包、禁止外发。先备份配置、绑定和设备数据，暂停投递，结清旧任务，按服务端、管理端、终端顺序升级。旧指令缺少签名身份会返回 E_TASK_IDENTITY。回退按相反顺序，核对数据库、状态与组件版本。
+   选择本地 NTFS 专用空目录，或使用校验过的新版安装包在原安装路径覆盖以修复旧机权限。安装器收紧目录与子项权限，SYSTEM、管理员和 ClassAegisCore 可写，Users 读执行。遇到链接、无关文件或校验失败请检查维护日志并中止。旧绑定由原激活账户提升安装，DPAPI 交接文件位于受限的 ProgramData/ClassAegis/core-private，服务重封后删除交接文件，原凭据供回退。无法用原账户时暂停升级。
+   正式发布前须用受控证书签署 Windows 组件及安装包并加时间戳，JAR 使用发布证书签名，验签及复核 SHA-256 后再审批。
 1. 运行 setup.exe，按向导选择目录。安装请求管理员权限。
 2. 安装自动生成 conf/config.toml，启用 local_only 并为该设备生成独立随机 IPC 凭据。已有配置保持不变；无需云平台即可运行本机功能。默认不启用弹窗拦截和自动隔离，病毒库仍需加载正式库。
 3. 打开 UI 时，如本机 Core 尚未运行，将通过 Windows UAC 请求启动后台。也可以从开始菜单运行 **ClassAegis - Start All**。后台组件请求管理员权限，UI 使用用户权限。
 4. 要连接云平台，再配置该设备真实的平台地址、编号和凭据，并将 agent.local_only 改为 false、重启后台。Screen 与 mpv 按需使用，不随安装自动采集或播放。
 
-病毒库 JSON 是演示特征样例，不是完整商业病毒库；需在 UI 中加载正式库。弹窗规则样例也需部署后显式配置或导入。安装包不注册 Windows Service 或开机任务。
+病毒库 JSON 是演示特征样例，不是完整商业病毒库；需在 UI 中加载正式库。弹窗规则样例也需部署后显式配置或导入。安装包注册 ClassAegisCore Windows 服务，并为主界面和 Widget 设置登录启动项。
 
 ## 重新构建
 
-使用 Windows x64、Go、Rust/MSVC、Tauri CLI、Node.js。将核验过的完整 mpv 解压目录设置为 CLASSAEGIS_MPV_DIR，目录需包含 mpv.exe、d3dcompiler_43.dll、Copyright.txt、LICENSE.GPL、LICENSE.LGPL，以及补充的 vulkan-1.dll 和 Vulkan-LICENSE.txt。固定依赖版本和来源见 THIRD-PARTY-NOTICES.txt。
+使用 Windows x64、Go、Rust/MSVC、Tauri CLI、Node.js 和 .NET 8 SDK。将核验过的完整 mpv 解压目录设置为 CLASSAEGIS_MPV_DIR，目录需包含 mpv.exe、d3dcompiler_43.dll、Copyright.txt、LICENSE.GPL、LICENSE.LGPL，以及补充的 vulkan-1.dll 和 Vulkan-LICENSE.txt。固定依赖版本和来源见 THIRD-PARTY-NOTICES.txt。
 
-在 cmd/ui 下执行 npm run dist。stage-service.ps1 从当前源码重新编译全部 Go 组件，生成组件哈希清单，Tauri 再构建 UI 和 NSIS 安装包。mpv 固定版本与下载哈希记录在 build/THIRD-PARTY-NOTICES.txt，首次构建需下载 Microsoft WebView2 离线依赖。
+在 cmd/ui 下执行 npm run dist。stage-service.ps1 编译 Go 组件、自包含发布 Widget 并生成组件哈希清单，Tauri 再构建 UI 和 NSIS 安装包。首次构建需恢复 .NET Windows x64 运行时包，并下载 Microsoft WebView2 离线依赖。mpv 固定版本与下载哈希见 build/THIRD-PARTY-NOTICES.txt。
 
 生成安装包和核验其文件清单不等于完成目标机器安装测试；配置、平台联网、管理员操作与实际媒体播放仍需目标环境验收。
 

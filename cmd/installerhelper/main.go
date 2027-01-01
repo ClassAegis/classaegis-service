@@ -28,7 +28,7 @@ type lease struct {
 	Expires    int64  `json:"expiresUnixMs"`
 }
 
-var components = []string{`bin\clamav\clamd.exe`, `bin\clamav\freshclam.exe`, `bin\ClassAegisLauncher.exe`, `ClassAegisService.exe`, `bin\ClassAegisCore.exe`, `bin\ClassAegisAbility.exe`, `bin\ClassAegisDebug.exe`, `bin\ClassAegisCtl.exe`, `bin\ClassAegisScreen.exe`, `bin\mpv.exe`, `bin\ClassAegisSetup.exe`}
+var components = []string{`bin\clamav\clamd.exe`, `bin\clamav\freshclam.exe`, `bin\ClassAegisLauncher.exe`, `ClassAegisService.exe`, `bin\ClassAegisCore.exe`, `bin\ClassAegisAbility.exe`, `bin\ClassAegisDebug.exe`, `bin\ClassAegisCtl.exe`, `bin\ClassAegisScreen.exe`, `bin\mpv.exe`, `bin\ClassAegisSetup.exe`, `bin\widget\ClassAegisWidget.exe`}
 
 func processStart(pid uint32) (int64, error) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
@@ -158,13 +158,16 @@ func normalizeRoot(root string) (string, error) {
 	return root, nil
 }
 func stopProcesses(root string) error {
+	return stopProcessesFrom(root, processes)
+}
+func stopProcessesFrom(root string, listProcesses func() ([]windows.ProcessEntry32, error)) error {
 	time.Sleep(600 * time.Millisecond)
 	targets := make([]string, len(components))
 	for i, rel := range components {
 		targets[i] = filepath.Join(root, rel)
 	}
 	for round := 0; round < 5; round++ {
-		ps, err := processes()
+		ps, err := listProcesses()
 		if err != nil {
 			return err
 		}
@@ -325,13 +328,28 @@ func main() {
 	normalized, err := normalizeRoot(*root)
 	if err == nil {
 		switch *action {
+		case "repair-acl":
+			err = repairACL(normalized)
 		case "prepare":
 			err = maintenance(normalized, *action, uint32(*owner))
+			if err == nil {
+				err = maintainCore(normalized, "stop-service")
+			}
 			if err == nil {
 				err = stopProcesses(normalized)
 			}
 		case "complete":
 			err = maintenance(normalized, *action, uint32(*owner))
+			if err == nil && !active(readLease(normalized)) {
+				err = maintainCore(normalized, "start-service")
+			}
+		case "install-service", "remove-service", "stop-service":
+			current := readLease(normalized)
+			if !active(current) || (current.OwnerPID != uint32(*owner) && !ancestor(current.OwnerPID, uint32(*owner))) {
+				err = errors.New("installer lease required")
+				break
+			}
+			err = maintainCore(normalized, *action)
 		case "backup", "rollback", "verify", "commit":
 			current := readLease(normalized)
 			if !active(current) || current.OwnerPID != uint32(*owner) {

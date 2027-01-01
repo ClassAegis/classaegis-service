@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"golang.org/x/sys/windows"
 )
 
 func TestConfigurationPreserved(t *testing.T) {
@@ -148,7 +149,23 @@ func TestStopOnlyInstallationProcesses(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "课佑 安装")
 	local := fixture(t, filepath.Join(root, "bin", "ClassAegisCore.exe"))
 	outside := fixture(t, filepath.Join(t.TempDir(), "ClassAegisCore.exe"))
-	if err := stopProcesses(root); err != nil {
+	widget := fixture(t, filepath.Join(root, "bin", "widget", "ClassAegisWidget.exe"))
+	otherWidget := fixture(t, filepath.Join(t.TempDir(), "bin", "widget", "ClassAegisWidget.exe"))
+	fixtureIDs := map[uint32]bool{}
+	for _, cmd := range []*exec.Cmd{local, outside, widget, otherWidget} {
+		fixtureIDs[uint32(cmd.Process.Pid)] = true
+	}
+	listFixtures := func() ([]windows.ProcessEntry32, error) {
+		entries, err := processes()
+		fixtures := entries[:0]
+		for _, entry := range entries {
+			if fixtureIDs[entry.ProcessID] {
+				fixtures = append(fixtures, entry)
+			}
+		}
+		return fixtures, err
+	}
+	if err := stopProcessesFrom(root, listFixtures); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := processStart(uint32(local.Process.Pid)); err == nil {
@@ -157,7 +174,13 @@ func TestStopOnlyInstallationProcesses(t *testing.T) {
 	if _, err := processStart(uint32(outside.Process.Pid)); err != nil {
 		t.Fatalf("outside same-name process stopped: %v", err)
 	}
-	if err := stopProcesses(root); err != nil {
+	if _, err := processStart(uint32(widget.Process.Pid)); err == nil {
+		t.Fatal("Widget inside target installation still running")
+	}
+	if _, err := processStart(uint32(otherWidget.Process.Pid)); err != nil {
+		t.Fatalf("Widget outside target installation stopped: %v", err)
+	}
+	if err := stopProcessesFrom(root, listFixtures); err != nil {
 		t.Fatalf("repeat stop: %v", err)
 	}
 }
