@@ -54,8 +54,12 @@ func countdownMessage(payload map[string]any, now time.Time) (map[string]any, er
 	} else if days < 0 {
 		body = fmt.Sprintf("已过去 %d 天", -days)
 	}
-	return map[string]any{
+	result := map[string]any{
 		"title": fieldStr(payload, "title"), "body": body + " · " + date.Format(time.DateOnly),
 		"mode": "normal", "ttlSeconds": fieldInt(payload, "ttlSeconds", 0), "expiresAt": fieldInt(payload, "expiresAt", 0),
-	}, nil
+	}
+	if display, exists := payload["display"]; exists {
+		result["display"] = display
+	}
+	return result, nil
 }

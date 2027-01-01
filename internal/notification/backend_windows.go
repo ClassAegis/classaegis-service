@@ -26,7 +26,15 @@ var announcementScript string
 
 type windowsBackend struct{}
 
-func NewBackend() Backend { return windowsBackend{} }
+func NewBackend() Backend {
+	if exe, err := os.Executable(); err == nil {
+		path := filepath.Join(filepath.Dir(exe), "widget", "ClassAegisWidget.exe")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return &widgetBackend{path: path}
+		}
+	}
+	return windowsBackend{}
+}
 func (windowsBackend) Start(s Spec, changed func(string)) (func() error, error) {
 	data, err := json.Marshal(s)
 	if err != nil {
