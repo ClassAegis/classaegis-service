@@ -10,7 +10,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
-using Rectangle = System.Drawing.Rectangle;
+
 
 namespace ClassAegis.Widget;
 
@@ -32,6 +32,7 @@ internal sealed class DisplayWindow : Window
     private readonly Action<string> finish;
     private bool silent;
     private bool closed;
+    private DispatcherOperation? dpiRelayout;
     internal Forms.Screen Monitor { get; set; }
 
     internal DisplayWindow(Forms.Screen monitor, MessageSpec? spec, Func<long> timeLeft, Action<string> finish)
@@ -118,8 +119,15 @@ internal sealed class DisplayWindow : Window
         refresh = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(mode is "marquee" or "typewriter" ? 33 : card ? 15000 : mode == "blink" ? 250 : 500) };
         refresh.Tick += (_, _) => Paint();
         SourceInitialized += (_, _) => Relayout();
+        // WPF can apply the suggested DPI rectangle while processing the move.
+        // Restore our anchor after that adjustment, using the latest monitor.
+        DpiChanged += (_, _) =>
+        {
+            if (dpiRelayout is not { Status: DispatcherOperationStatus.Pending })
+                dpiRelayout = Dispatcher.InvokeAsync(Relayout, DispatcherPriority.Loaded);
+        };
         ContentRendered += (_, _) => { clock.Restart(); Paint(); refresh.Start(); };
-        Closed += (_, _) => { closed = true; refresh.Stop(); if (!silent) finish("dismissed"); };
+        Closed += (_, _) => { closed = true; dpiRelayout?.Abort(); refresh.Stop(); if (!silent) finish("dismissed"); };
     }
 
     internal void ApplyTheme(bool dark)
@@ -159,20 +167,23 @@ internal sealed class DisplayWindow : Window
 
     internal void Relayout()
     {
+        if (closed)
+            return;
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero)
             return;
-        Rectangle area = fullscreen ? Monitor.Bounds : Monitor.WorkingArea;
-        var nativeMonitor = MonitorFromPoint(new PointNative { X = area.Left + area.Width / 2, Y = area.Top + area.Height / 2 }, 2);
-        double scale = GetDpiForMonitor(nativeMonitor, 0, out uint dpi, out _) == 0 ? dpi / 96d : 1;
-        int pad = Math.Max(4, (int)(14 * scale));
-        int width = fullscreen ? area.Width : Math.Max(1, Math.Min(area.Width - pad * 2, (int)(scale * (card ? 260 : mode == "toast" ? 378 : 760))));
-        int height = fullscreen ? area.Height : Math.Max(1, Math.Min(area.Height - pad * 2, (int)(scale * (card ? 148 : mode == "toast" ? 224 : mode == "marquee" ? 228 : 370))));
-        int x = fullscreen ? area.X : card || mode == "toast" ? area.Right - width - pad : area.X + (area.Width - width) / 2;
-        int y = fullscreen ? area.Y : card ? area.Y + pad : mode == "toast" ? area.Bottom - height - pad : area.Y + (area.Height - height) / 2;
-        // Screen and SetWindowPos use physical pixels under PerMonitorV2. WPF handles
-        // content scaling when the HWND crosses monitors.
-        _ = SetWindowPos(hwnd, IntPtr.Zero, x, y, width, height, 0x0014);
+        var bounds = Monitor.Bounds;
+        var target = MonitorFromPoint(new PointNative { X = bounds.Left + bounds.Width / 2, Y = bounds.Top + bounds.Height / 2 }, 2);
+        if (GetDpiForMonitor(target, 0, out uint dpiX, out uint dpiY) != 0)
+            dpiX = dpiY = 96;
+        var rect = WindowPlacement.Calculate(bounds, Monitor.WorkingArea, dpiX, dpiY, mode);
+        if (rect.Width <= 0 || rect.Height <= 0)
+            return;
+        if (GetWindowRect(hwnd, out var current) && rect.Left == current.Left && rect.Top == current.Top &&
+            rect.Right == current.Right && rect.Bottom == current.Bottom)
+            return;
+        // Keep the current Z order and activation state when moving an HWND.
+        _ = SetWindowPos(hwnd, IntPtr.Zero, rect.X, rect.Y, rect.Width, rect.Height, 0x0014);
     }
 
     internal void CloseSilently()
@@ -185,6 +196,10 @@ internal sealed class DisplayWindow : Window
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PointNative { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectNative { public int Left, Top, Right, Bottom; }
+    [DllImport("user32")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out RectNative rect);
     [DllImport("user32")]
     private static extern IntPtr MonitorFromPoint(PointNative point, uint flags);
     [DllImport("shcore")]
