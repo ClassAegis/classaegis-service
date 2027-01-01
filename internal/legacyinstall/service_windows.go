@@ -2,6 +2,7 @@
 package legacyinstall
 
 import (
+	"errors"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"path/filepath"
@@ -9,6 +10,16 @@ import (
 )
 
 const ServiceName = "ClassAegisCore"
+
+// ExternalForegroundAllowed matches the private Core's machine-wide SCM guard.
+// A service from another install root still owns the service name and pipe.
+func ExternalForegroundAllowed() bool {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+ServiceName, registry.QUERY_VALUE)
+	if err == nil {
+		_ = key.Close()
+	}
+	return errors.Is(err, windows.ERROR_FILE_NOT_FOUND)
+}
 
 // The interactive launcher needs only read access, including for a standard user.
 func ServiceInstalled(bin string) bool {

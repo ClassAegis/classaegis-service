@@ -42,6 +42,7 @@ type BrokerConfig struct {
 
 type AgentConfig struct {
 	LocalOnly             bool   `toml:"local_only"`
+	ExternalCore          bool   `toml:"external_core"`
 	HeartbeatSeconds      int    `toml:"heartbeat_seconds"`
 	LogLevel              string `toml:"log_level"`
 	IPCToken              string `toml:"ipc_token"`
@@ -130,6 +131,12 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if cfg.Device.SchoolCode == "" || cfg.Device.SN == "" {
 		return nil, errors.New("device.school_code and device.sn are required")
+	}
+	if cfg.Agent.ExternalCore {
+		if !validExternalToken(cfg.Agent.IPCToken) {
+			return nil, errors.New("external Core requires a dedicated 32 to 128 character agent.ipc_token")
+		}
+		return &cfg, nil
 	}
 	if cfg.Agent.LocalOnly && len(cfg.Agent.IPCToken) < 32 {
 		return nil, errors.New("agent.ipc_token must contain at least 32 characters in local_only mode")

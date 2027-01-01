@@ -36,6 +36,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config failed: %v", err)
 	}
+	if cfg.Agent.ExternalCore {
+		serveExternalRegistration(cfg)
+		return
+	}
 
 	token := cfg.Agent.IPCToken
 	if token == "" {

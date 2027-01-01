@@ -225,8 +225,16 @@ func withinDir(dir, path string) bool {
 	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
 }
 
+func (s *supervisor) shouldStartCore() bool {
+	if legacyinstall.ServiceInstalled(s.dir) {
+		return false
+	}
+	cfg, err := legacyinstall.LoadConfig(s.config)
+	return err == nil && (!cfg.Agent.ExternalCore || legacyinstall.ExternalForegroundAllowed())
+}
+
 func (s *supervisor) start(c *child) {
-	if c == s.core && legacyinstall.ServiceInstalled(s.dir) {
+	if c == s.core && !s.shouldStartCore() {
 		return
 	}
 	s.mu.Lock()
@@ -359,10 +367,10 @@ func (s *supervisor) watch() {
 		}
 
 		for _, c := range []*child{s.ability, s.core} {
-			if c == s.core && legacyinstall.ServiceInstalled(s.dir) {
-				continue
-			}
 			if !c.alive() {
+				if c == s.core && !s.shouldStartCore() {
+					continue
+				}
 				c.mu.Lock()
 				delay := c.nextDelay
 				c.mu.Unlock()
