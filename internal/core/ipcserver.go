@@ -191,6 +191,7 @@ func (a *Agent) ServeIPC(token string) error {
 		rw.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(rw).Encode(ipc.MediaUploadResponse{OK: resp.StatusCode >= 200 && resp.StatusCode < 300, Result: result})
 	})
+	mux.HandleFunc("GET /ui/changes", uiChanges(ui, token, func() map[string]any { return a.uiStatus(false) }, &a.uiStatusChanged))
 	mux.HandleFunc("/status", func(rw http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			rw.Header().Set("Allow", http.MethodGet)
@@ -201,19 +202,27 @@ func (a *Agent) ServeIPC(token string) error {
 			http.Error(rw, "forbidden", http.StatusForbidden)
 			return
 		}
-		reg, alive := a.inventory()
 		rw.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(rw).Encode(map[string]any{
-			"sn":           a.cfg.Device.SN,
-			"schoolCode":   a.cfg.Device.SchoolCode,
-			"connected":    a.connected.Load(),
-			"localOnly":    a.cfg.Agent.LocalOnly,
-			"abilityAlive": alive,
-			"agentVersion": AgentVersion, "capabilities": reg.Capabilities, "abilityVersion": reg.Version, "unavailable": reg.Unavailable,
-			"protocolVersion": ProtocolVersion,
-		})
+		_ = json.NewEncoder(rw).Encode(a.uiStatus(true))
 	})
 	addr := "127.0.0.1:" + strconv.Itoa(ipc.CorePort)
 	server := &http.Server{Addr: addr, Handler: mux}
 	return server.ListenAndServe()
+}
+
+func (a *Agent) uiStatus(probe bool) map[string]any {
+	reg, alive := a.inventoryView(probe)
+	return map[string]any{
+			"sn":              a.cfg.Device.SN,
+			"schoolCode":      a.cfg.Device.SchoolCode,
+			"connected":       a.connected.Load(),
+			"localOnly":       a.cfg.Agent.LocalOnly,
+			"abilityAlive":    alive,
+			"agentVersion":    AgentVersion,
+			"capabilities":    reg.Capabilities,
+			"abilityVersion":  reg.Version,
+			"unavailable":     reg.Unavailable,
+			"health":          reg.Health,
+			"protocolVersion": ProtocolVersion,
+	}
 }

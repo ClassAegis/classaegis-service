@@ -42,8 +42,10 @@ type Agent struct {
 	registered       ipc.RegisterRequest
 	registeredAt     time.Time
 	inventorySource  func() ipc.RegisterRequest
+	remoteInventory  bool
 	inventoryChanged chan struct{}
 	connected        atomic.Bool
+	uiStatusChanged  uiChangesSignal
 	clientMu         sync.Mutex
 	startedAt        time.Time
 	campus           *campusAgent
@@ -65,6 +67,7 @@ func NewAgent(cfg *Config, exec Executor, osName string) (*Agent, error) {
 	}
 	if ipcExec, ok := exec.(*IPCExecutor); ok {
 		a.SetInventorySource(ipcExec.inventory)
+		a.remoteInventory = true
 	}
 	a.campus = &campusAgent{agent: a, exec: exec, root: campus.Root()}
 	a.dispatcher = NewDispatcher(a.campus, seen, func() string { return a.credentialsSnapshot().DeviceSecret }, a.publishReceipt)
@@ -138,7 +141,7 @@ func (a *Agent) Run() error {
 					if !c.IsConnectionOpen() {
 						return
 					}
-					a.connected.Store(true)
+					a.setConnected(true)
 					a.startHeartbeat(hb)
 					break
 				}
@@ -159,7 +162,7 @@ func (a *Agent) Run() error {
 
 	opts.SetConnectionLostHandler(func(_ paho.Client, err error) {
 		log.Printf("[agent] connection lost: %v", err)
-		a.connected.Store(false)
+		a.setConnected(false)
 		a.stopHeartbeat()
 	})
 
@@ -313,6 +316,9 @@ func (a *Agent) publishHeartbeat(topic string) {
 	reg, alive := a.inventory()
 	metrics := processMetrics(a.startedAt)
 	metrics["os"] = a.osName
+	metrics["abilityAlive"] = alive
+	metrics["unavailable"] = reg.Unavailable
+	metrics["health"] = reg.Health
 	if idle, ok := interactiveIdleSeconds(); ok {
 		metrics["interactiveIdleSeconds"] = idle
 	}
@@ -350,7 +356,7 @@ func (a *Agent) stopHeartbeat() {
 
 func (a *Agent) Stop() {
 	a.stopOnce.Do(func() { close(a.stopCh) })
-	a.connected.Store(false)
+	a.setConnected(false)
 	a.stopHeartbeat()
 	a.clientMu.Lock()
 	defer a.clientMu.Unlock()
