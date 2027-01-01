@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
-import { startTask, taskState } from '../tasks'
+import { finished, startTask, taskState } from '../tasks'
 import Icon from './WorkbenchIcon.vue'
+import { duringWindowRequest, useReleaseBlock, useVisiblePolling } from '../windowLifecycle'
 const title = ref('课佑消息')
 const body = ref('')
 const mode = ref('normal')
@@ -11,10 +12,18 @@ const duration = ref(15)
 const error = ref('')
 const busy = ref(false)
 const modes = {normal:'普通公告',marquee:'跑马灯',typewriter:'打字机',blink:'闪烁提醒',fullscreen:'全屏公告',toast:'系统通知'}
-const states = { starting:'启动中', displayed:'显示中', closing:'正在关闭', acknowledged:'用户已阅', expired:'已到期', dismissed:'用户已关闭', closed:'已远程关闭', failed:'显示失败' }
+const states = { queued:'排队中', starting:'启动中', displayed:'显示中', closing:'正在关闭', acknowledged:'用户已阅', expired:'已到期', dismissed:'用户已关闭', closed:'已远程关闭', failed:'显示失败或中断' }
 const items = computed(() => taskState.tasks.find(t => t.type === 'MESSAGE_STATUS' && t.status === 'SUCCESS')?.result?.items || [])
-const active = item => ['starting','displayed','closing'].includes(item.state)
-async function refresh() { try { await startTask('MESSAGE_STATUS') } catch(e) { error.value = String(e?.message || e) } }
+const active = item => ['queued','starting','displayed','closing'].includes(item.state)
+let refreshing = false
+async function refresh() {
+ if (refreshing || taskState.tasks.some(task => task.type === 'MESSAGE_STATUS' && !finished(task))) return
+ refreshing = true
+ try { await startTask('MESSAGE_STATUS') }
+ catch(e) { error.value = String(e?.message || e) }
+ finally { refreshing = false }
+}
+useReleaseBlock(() => busy.value || title.value !== '课佑消息' || body.value !== '' || mode.value !== 'normal' || duration.value !== 15)
 async function send() {
  error.value=''; busy.value=true
  try {
@@ -26,20 +35,22 @@ async function send() {
 }
 async function close(item) {
  try {
-  await ElMessageBox.confirm('确认关闭这条消息窗口？','结束通知',{confirmButtonText:'确认关闭',cancelButtonText:'取消'})
-  await startTask('MESSAGE_CLOSE',{id:item.id},true)
+  await duringWindowRequest(async () => {
+   await ElMessageBox.confirm('确认关闭这条消息窗口？','结束通知',{confirmButtonText:'确认关闭',cancelButtonText:'取消'})
+   await startTask('MESSAGE_CLOSE',{id:item.id},true)
+  })
  } catch(e) {if(e !== 'cancel' && e !== 'close') error.value=String(e?.message || e)}
 }
-let timer
 let signature=''
-onMounted(() => {
- refresh()
- timer=setInterval(() => {
+let needsSync = true
+useVisiblePolling(async () => {
   const mutations=taskState.tasks.filter(t=>['SEND_MESSAGE','MESSAGE_CLOSE'].includes(t.type)).map(t=>`${t.id}:${t.status}`).join(',')
-  if (mutations !== signature || items.value.some(active)) { signature=mutations; refresh() }
- },2500)
-})
-onUnmounted(()=>clearInterval(timer))
+  if (mutations !== signature || items.value.some(active) || needsSync) {
+   signature=mutations
+   needsSync = false
+   await refresh()
+  }
+}, 2500, { onResume: () => { needsSync = true } })
 </script>
 <template>
  <section class="message-actions" aria-label="消息通知">

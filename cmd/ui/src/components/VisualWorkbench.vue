@@ -42,8 +42,8 @@ const history = computed(() => (props.tasks || []).filter(t => ['AV_SCAN','CLEAN
 const completedHistory = computed(() => history.value.filter(t => t.status === 'SUCCESS' && !t.result?.cancelled))
 const historyMax = computed(() => Math.max(1,...history.value.map(t => isHistory.value && props.page === 'cleanup' ? t.result?.deletedBytes || 0 : t.result?.scannedFiles || 0)))
 const current = computed(() => props.tasks?.[0])
-const failed = computed(() => current.value?.status === 'FAILED')
-const title = computed(() => isScan.value ? scan.value.label : isClean.value ? cleanRunning.value ? (cleanRunning.value.type === 'CLEAN_RUN' ? '正在清理文件' : '正在计算垃圾占用') : cleanLatest.value?.status === 'FAILED' ? '本次操作失败' : cleanLatest.value?.status === 'CANCELLED' || cleanLatest.value?.result?.cancelled ? '本次操作已停止' : cleanLatest.value?.type === 'CLEAN_RUN' ? '清理已完成' : clean.value ? '这些空间可以释放' : '先看看空间都去哪了' : '')
+const failed = computed(() => ['FAILED','INTERRUPTED'].includes(current.value?.status))
+const title = computed(() => isScan.value ? scan.value.label : isClean.value ? cleanLatest.value?.status === 'RECOVERING' ? '正在确认清理任务状态' : cleanLatest.value?.status === 'INTERRUPTED' ? '清理结果未确认' : cleanRunning.value ? (cleanRunning.value.type === 'CLEAN_RUN' ? '正在清理文件' : '正在计算垃圾占用') : cleanLatest.value?.status === 'FAILED' ? '本次操作失败' : cleanLatest.value?.status === 'CANCELLED' || cleanLatest.value?.result?.cancelled ? '本次操作已停止' : cleanLatest.value?.type === 'CLEAN_RUN' ? '清理已完成' : clean.value ? '这些空间可以释放' : '先看看空间都去哪了' : '')
 </script>
 
 <template>

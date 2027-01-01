@@ -1,39 +1,52 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { ref } from 'vue'
 import { preferences } from './preferences'
+import { useVisiblePolling } from './windowLifecycle'
 
 export const status = ref(null)
 export const error = ref('')
 export const loaded = ref(false)
 export const checking = ref(false)
 export const lastChecked = ref(0)
-let timer
-let startupTimer
+let inFlight
 let attempts = 0
-export async function refreshStatus() {
-  if (checking.value) return
+let streamUpdate = 0
+export function applyCoreStatus(data) {
+  streamUpdate++
+  status.value = data
+  error.value = ''
+  loaded.value = true
+  lastChecked.value = Date.now()
+}
+export function refreshStatus() {
+  if (inFlight) return inFlight
   checking.value = true
-  try {
-    const res = await window.ocm.getStatus()
-    if (res?.ok && res.data) { status.value = res.data; error.value = '' }
-    else { status.value = null; error.value = res?.error || '无法连接核心服务' }
-  } catch (e) { status.value = null; error.value = String(e?.message || e || '无法连接核心服务') }
-  finally {
-    loaded.value = true
-    lastChecked.value = Date.now()
-    checking.value = false
-    clearTimeout(startupTimer)
-    if (!status.value?.abilityAlive && attempts++ < 12) startupTimer = setTimeout(refreshStatus, 2000)
-  }
+  inFlight = Promise.resolve().then(async () => {
+    const before = streamUpdate
+    try {
+      const res = await window.ocm.getStatus()
+      if (before !== streamUpdate) return
+      if (res?.ok && res.data) { status.value = res.data; error.value = '' }
+      else { status.value = null; error.value = res?.error || '无法连接核心服务' }
+    } catch (e) {
+      if (before === streamUpdate) { status.value = null; error.value = String(e?.message || e || '无法连接核心服务') }
+    }
+    finally {
+      loaded.value = true
+      lastChecked.value = Date.now()
+      checking.value = false
+      inFlight = null
+    }
+  })
+  return inFlight
 }
-function scheduleRefresh() {
-  clearInterval(timer)
-  if (preferences.value.refreshInterval > 0) timer = setInterval(refreshStatus, preferences.value.refreshInterval * 1000)
-}
-export function useRuntime() {
-  onMounted(() => { refreshStatus(); scheduleRefresh() })
-  watch(() => preferences.value.refreshInterval, scheduleRefresh)
-  onUnmounted(() => { clearInterval(timer); clearTimeout(startupTimer) })
+export function useRuntime(enabled) {
+  useVisiblePolling(async () => {
+    await refreshStatus()
+    if (status.value?.abilityAlive) attempts = 12
+    else attempts++
+  }, () => !status.value?.abilityAlive && attempts < 12 ? 2000 : preferences.value.refreshInterval * 1000,
+  { intervalSetting: () => preferences.value.refreshInterval, enabled })
 }
 
 const requirements = {

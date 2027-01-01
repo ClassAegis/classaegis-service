@@ -8,4 +8,8 @@ import './theme.css'
 import { installDesktopBridge } from './bridge'
 
 installDesktopBridge()
-createApp(App).use(ElementPlus).mount('#app')
+async function mount() {
+  const restored = await window.ocm?.getWindowSnapshot?.().catch(() => null)
+  createApp(App, { restored }).use(ElementPlus).mount('#app')
+}
+void mount()

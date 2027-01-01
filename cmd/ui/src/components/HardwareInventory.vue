@@ -5,6 +5,7 @@ import { ArrowRight, Download, Refresh } from '@element-plus/icons-vue'
 import Icon from './WorkbenchIcon.vue'
 import { finished, refreshTasks, startTask, taskState } from '../tasks'
 import { detailPanels, driveDetails, linkRate, usage } from '../hardwareDetails'
+import { useVisiblePolling, windowActive } from '../windowLifecycle'
 
 const tabs = [
   ['overview', '概览', 'monitor'], ['cpu', '处理器', 'chip'], ['memory', '内存', 'chip'],
@@ -43,8 +44,6 @@ const data = computed(() => snapshot.value?.result)
 const sample = ref(null)
 const usageError = ref('')
 let mounted = false
-let sampleRunning = false
-let sampleTimer
 const edid = computed(() => taskState.tasks.find(task => task.type === 'DISPLAY_EDID' && task.status === 'SUCCESS')?.result?.edid || [])
 const failure = computed(() => error.value || taskState.error || (pending.value?.status === 'FAILED' ? pending.value.message || '读取失败，请重试。' : ''))
 const unit = (value, suffix) => value == null || value === '' ? '' : `${value} ${suffix}`
@@ -126,8 +125,6 @@ async function read(type = 'DEVICE_INFO') {
   finally { busy.value = false }
 }
 async function refreshUsage() {
-  if (sampleRunning) return
-  sampleRunning = true
   try {
     const result = await window.ocm?.getHardwareUsage?.()
     if (!Number.isFinite(result?.capturedAt)) throw Error('资源占用暂不可用')
@@ -140,20 +137,16 @@ async function refreshUsage() {
       sample.value = null
       usageError.value = '资源占用暂不可用，将自动重试'
     }
-  } finally { sampleRunning = false }
+  }
 }
-onMounted(async () => {
-  mounted = true
-  refreshUsage()
-  sampleTimer = setInterval(refreshUsage, 5000)
-  if (snapshot.value) return
+onMounted(() => { mounted = true })
+useVisiblePolling(refreshUsage, 5000)
+watch(windowActive, async active => {
+  if (!active || snapshot.value) return
   await refreshTasks().catch(() => {})
-  if (mounted && !snapshot.value) await read()
-})
-onUnmounted(() => {
-  mounted = false
-  clearInterval(sampleTimer)
-})
+  if (mounted && windowActive.value && !snapshot.value) await read()
+}, { immediate: true })
+onUnmounted(() => { mounted = false })
 function exportConfig() {
   if (!data.value) return
   const file = new Blob([JSON.stringify({ ...data.value, edid: edid.value, capturedAt: new Date(snapshot.value.updatedAt).toISOString() }, null, 2)], { type: 'application/json' })

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { HomeFilled, InfoFilled, Setting, Monitor, Brush, RefreshLeft } from '@element-plus/icons-vue'
 import StatusView from './views/StatusView.vue'
 import ShieldIcon from './components/ShieldIcon.vue'
@@ -13,18 +13,40 @@ import FeatureView from './views/FeatureView.vue'
 import SettingsView from './views/SettingsView.vue'
 import { operationInfo } from './featureOperations'
 
-import { useRuntime, unavailable } from './runtime'
+import { unavailable } from './runtime'
+import { useCoreUpdates } from './coreUpdates'
+import { connectWindowLifecycle, useReleaseBlock, windowActive } from './windowLifecycle'
+import { preferenceError } from './preferences'
+import { storageError } from './appearance'
 
-useRuntime()
+useCoreUpdates()
+useReleaseBlock(() => Boolean(preferenceError.value || storageError.value))
 function minimizeWindow() { return window.ocm.minimizeWindow() }
 function closeWindow() { return window.ocm.closeWindow() }
 
-const page = ref('home')
-const operation = ref('')
+const props = defineProps({ restored: Object })
+const page = ref(props.restored?.page || 'home')
+const operation = ref(props.restored?.operation || '')
+const restoredOperation = ref(Boolean(operation.value))
+const hasOpened = ref(windowActive.value)
+watch(windowActive, active => { if (active) hasOpened.value = true }, { flush: 'sync' })
 const content = ref(null)
+onMounted(() => {
+  connectWindowLifecycle(() => ({
+    page: page.value,
+    operation: operation.value,
+    scrollTop: content.value?.scrollTop ?? 0,
+  })).catch(console.error)
+})
+watch(hasOpened, async (opened) => {
+  if (!opened) return
+  await nextTick()
+  if (content.value) content.value.scrollTop = props.restored?.scrollTop ?? 0
+}, { once: true })
 const operationTitle = computed(() => operationInfo(page.value, operation.value)?.title)
 function navigate(target) { operation.value = ''; page.value = target }
 watch([page, operation], async () => {
+  restoredOperation.value = false
   await nextTick()
   if (content.value) content.value.scrollTop = 0
   content.value?.querySelector('h1')?.focus({ preventScroll: true })
@@ -74,9 +96,9 @@ const pageMeta = computed(() => [...navItems, { id: 'about', label: '关于课�
         </div>
       </header>
 
-      <main :key="page" ref="content" class="workspace-body">
+      <main v-if="hasOpened" :key="page" ref="content" class="workspace-body">
         <StatusView v-if="page === 'home'" @navigate="navigate" />
-        <SettingsView v-else-if="page === 'settings'" @navigate="navigate" /><AboutView v-else-if="page === 'about'" /><FeatureView v-else :key="page" :page="page" :operation="operation" @open-operation="operation = $event" @back="operation = ''" />
+        <SettingsView v-else-if="page === 'settings'" @navigate="navigate" /><AboutView v-else-if="page === 'about'" /><FeatureView v-else :key="page" :page="page" :operation="operation" :restored-operation="restoredOperation" @open-operation="operation = $event" @back="operation = ''" />
       </main>
 
       <footer class="workspace-footer">

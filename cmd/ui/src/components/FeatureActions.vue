@@ -7,8 +7,9 @@ import TaskResult from './TaskResult.vue'
 import MessageActions from './MessageActions.vue'
 import VisualWorkbench from './VisualWorkbench.vue'
 import { bytes } from '../workbenchData'
+import { duringWindowRequest, useReleaseBlock, windowActive } from '../windowLifecycle'
 
-const props = defineProps({ page: String, operation: String })
+const props = defineProps({ page: String, operation: String, restoredOperation: Boolean })
 const mode = ref(props.operation === 'full-scan' ? 'full' : props.operation === 'custom-scan' ? 'custom' : 'quick')
 const scanPage = computed(() => ['quick-scan', 'full-scan', 'custom-scan'].includes(props.operation))
 const paths = ref('')
@@ -39,7 +40,8 @@ const categoryGroups = computed(() => {
 })
 const cleanupPage = computed(() => props.page === 'cleanup' && props.operation !== 'clean-records')
 const showResults = ref(false)
-let selectionEdited = false
+const selectionEdited = ref(false)
+useReleaseBlock(() => !!(busy.value || paths.value || rulesPath.value || mac.value || selectionEdited.value))
 const cleanPending = computed(() => taskState.tasks.some(task => /^CLEAN_(SCAN|RUN)$/.test(task.type) && !finished(task)))
 function selectRecommended() {
   selectedCategories.value = catalog.value.filter(item => item.recommended && (
@@ -48,7 +50,7 @@ function selectRecommended() {
   )).map(item => item.id)
 }
 function toggleGroup(items) {
-  selectionEdited = true
+  selectionEdited.value = true
   const ids = new Set(items.map(item => item.id))
   selectedCategories.value = items.every(item => selectedCategories.value.includes(item.id))
     ? selectedCategories.value.filter(id => !ids.has(id))
@@ -85,14 +87,16 @@ function initializeCleanSelection() {
   }
 }
 watch(catalog, () => {
-  if (cleanupPage.value && !selectionEdited && !cleanPending.value) initializeCleanSelection()
+  if (cleanupPage.value && !selectionEdited.value && !cleanPending.value) initializeCleanSelection()
 })
 
 async function submit(action, payload = {}, confirmation = '') {
   busy.value = true; error.value = ''
   try {
-    if (confirmation) await ElMessageBox.confirm(confirmation, title[action] || '确认操作', { confirmButtonText:'确认执行', cancelButtonText:'取消', type:'warning' })
-    return await startTask(action, payload, !!confirmation)
+    return await duringWindowRequest(async () => {
+      if (confirmation) await ElMessageBox.confirm(confirmation, title[action] || '确认操作', { confirmButtonText:'确认执行', cancelButtonText:'取消', type:'warning' })
+      return startTask(action, payload, !!confirmation)
+    })
   } catch (e) { if (e !== 'cancel' && e !== 'close') error.value = String(e?.message || e) }
   finally { busy.value = false }
 }
@@ -105,7 +109,6 @@ function scan() {
 }
 function scanClean() {
   if (!selectedCategories.value.length || cleanPending.value) return
-  selectionEdited = true
   showResults.value = false
   submit('CLEAN_SCAN', { categories: [...selectedCategories.value] })
 }
@@ -118,7 +121,8 @@ function runClean() {
     `扫描发现 ${totalFiles} 项，约 ${bytes(totalBytes)}。确认后将重新检查所选目录并永久删除符合条件的文件。${recycleNote}`)
 }
 const seen = new Set(taskState.tasks.map(task => task.id))
-watch(() => taskState.tasks, (items) => {
+watch([() => taskState.tasks, windowActive], ([items, active]) => {
+  if (!active) return
   for(const task of items) {
     if(task.status !== 'SUCCESS' || seen.has(task.id)) continue
     seen.add(task.id)
@@ -129,6 +133,7 @@ watch(() => taskState.tasks, (items) => {
 })
 onMounted(async()=>{
   await refresh()
+  if (!windowActive.value) return
   if (cleanupPage.value) {
     // Restore a completed selection when returning from another page.
     const status = taskState.tasks.find(task => task.type === 'CLEAN_STATUS' && task.status === 'SUCCESS')
@@ -138,7 +143,7 @@ onMounted(async()=>{
   }
   if(scanPage.value) {
     submit('AV_STATUS')
-    if(props.operation !== 'custom-scan' && !scanning.value) scan()
+    if(!props.restoredOperation && props.operation !== 'custom-scan' && !scanning.value) scan()
   }
   const action = { quarantine:'AV_QUARANTINE_LIST', database:'AV_DB_INFO', 'clean-records':'CLEAN_STATUS', 'popup-settings':'POPUP_STATUS', 'popup-rules':'POPUP_STATUS', 'popup-records':'POPUP_GET_EVENTS', processes:'PROC_LIST', network:'WOL_ARP', audit:'DEVICE_INFO', hardware:'DISPLAY_LIST' }[props.operation]
   if(action) submit(action)
@@ -223,7 +228,8 @@ onMounted(async()=>{
         <header><strong>{{ title[task.type] || task.type }}</strong><span :class="task.status">{{ taskLabel(task) }}</span><button v-if="!finished(task) && ['AV_SCAN','CLEAN_SCAN','CLEAN_RUN'].includes(task.type) && !(scanPage && task.type==='AV_SCAN')" :disabled="task.cancelRequested" @click="stop(task)">取消任务</button></header>
         <small>{{ new Date(task.createdAt).toLocaleString() }}</small>
         <template v-if="!finished(task)"><el-progress v-if="typeof task.progress?.percent==='number'" :percentage="Math.max(0,Math.min(100,task.progress.percent))" /><p v-else class="operation-note">正在等待能力服务返回进度，执行期间可以切换页面。</p></template>
-        <p v-if="task.status==='FAILED'" role="alert" class="operation-error">{{ task.code }}：{{ task.message || '执行失败' }}</p>
+        <p v-if="['FAILED','INTERRUPTED'].includes(task.status)" role="alert" class="operation-error">{{ task.message || '执行失败' }}</p>
+        <p v-if="task.resultTruncated" class="operation-note">历史记录已保留，详细结果超过保存上限。</p>
         <details v-if="task.result"><summary>详细数据</summary><TaskResult :value="task.result" /></details>
       </article>
     </section>

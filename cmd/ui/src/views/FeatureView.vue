@@ -13,7 +13,7 @@ import PopupIcon from '../components/PopupIcon.vue'
 import SoftwareIcon from '../components/SoftwareIcon.vue'
 import ToolboxIcon from '../components/ToolboxIcon.vue'
 
-const props = defineProps({ page: { type: String, required: true }, operation: { type: String, default: '' } })
+const props = defineProps({ page: { type: String, required: true }, operation: { type: String, default: '' }, restoredOperation: Boolean })
 const emit = defineEmits(['open-operation', 'back'])
 const selected = ref(null)
 const detail = computed(() => operationInfo(props.page, props.operation))
@@ -76,7 +76,7 @@ const tools = [
       <header class="operation-heading"><span class="feature-eyebrow">{{ section?.label || '工具箱' }}</span><h1 tabindex="-1">{{ detail.title }}</h1><p>{{ detail.description }}</p></header>
       <SoftwareInventory v-if="operation==='software-list'" />
       <HardwareInventory v-else-if="operation==='hardware'" />
-      <FeatureActions v-else :key="operation" :page="page" :operation="operation" />
+      <FeatureActions v-else :key="operation" :page="page" :operation="operation" :restored-operation="restoredOperation" />
     </template>
     <template v-else>
     <header class="feature-heading">
