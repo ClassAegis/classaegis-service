@@ -11,7 +11,6 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-
 namespace ClassAegis.Widget;
 
 internal sealed class DisplayWindow : Window

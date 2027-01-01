@@ -114,6 +114,7 @@ internal sealed class DesktopHost : IDisposable
     private readonly Forms.NotifyIcon tray;
     private readonly Forms.ContextMenuStrip menu = new();
     private readonly System.Drawing.Icon icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? (System.Drawing.Icon)System.Drawing.SystemIcons.Application.Clone();
+    private readonly DispatcherTimer topologyRetry = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly Dictionary<string, DisplayWindow> windows = new(StringComparer.OrdinalIgnoreCase);
     private QueueItem? showing;
     private DisplayWindow? card;
@@ -123,6 +124,7 @@ internal sealed class DesktopHost : IDisposable
     {
         this.app = app;
         Queue = new MessageQueue(stateFile, Show, Dismiss, IsDisplay);
+        topologyRetry.Tick += (_, _) => Relayout();
         tray = new Forms.NotifyIcon { Text = "课佑桌面通知", Icon = icon, ContextMenuStrip = menu, Visible = true };
         BuildMenu();
         menu.Opening += (_, _) => BuildMenu();
@@ -133,14 +135,8 @@ internal sealed class DesktopHost : IDisposable
 
     private static Forms.Screen[] Screens() => Forms.Screen.AllScreens.Where(screen => screen.Bounds.Width > 0 && screen.Bounds.Height > 0).ToArray();
     private static bool IsDisplay(string name) => name is "primary" or "all" || Screens().Any(s => string.Equals(s.DeviceName, name, StringComparison.OrdinalIgnoreCase));
-    private static Forms.Screen[] SelectDisplays(string name)
-    {
-        var screens = Screens();
-        if (name == "all")
-            return screens;
-        var target = screens.FirstOrDefault(s => string.Equals(s.DeviceName, name, StringComparison.OrdinalIgnoreCase)) ?? screens.FirstOrDefault(s => s.Primary) ?? screens.FirstOrDefault();
-        return target is null ? Array.Empty<Forms.Screen>() : new[] { target };
-    }
+    private static Forms.Screen[] SelectDisplays(string name) =>
+        DisplaySelection.Select(Screens(), name, screen => screen.DeviceName, screen => screen.Primary);
     private bool Dark() => Queue.State.Theme == "dark" || Queue.State.Theme == "system" && Registry.GetValue(
         @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is 0;
 
@@ -207,6 +203,7 @@ internal sealed class DesktopHost : IDisposable
     private void Dismiss()
     {
         showing = null;
+        topologyRetry.Stop();
         foreach (var window in windows.Values)
             window.CloseSilently();
         windows.Clear();
@@ -222,17 +219,24 @@ internal sealed class DesktopHost : IDisposable
             return;
         }
         var displays = SelectDisplays(item.Spec!.Display ?? Queue.State.Display);
-        if (displays.Length == 0)
-        {
-            Queue.Finish(item.Receipt.Id, "failed");
-            return;
-        }
         foreach (string stale in windows.Keys.Where(k => !displays.Any(s => string.Equals(s.DeviceName, k, StringComparison.OrdinalIgnoreCase))).ToArray())
         {
             windows[stale].CloseSilently();
             windows.Remove(stale);
         }
         var id = item.Receipt.Id;
+        if (!Queue.CanPresent(id))
+        {
+            topologyRetry.Stop();
+            return;
+        }
+        if (displays.Length == 0)
+        {
+            // Keep the same queue item and deadline while Windows enumerates screens.
+            topologyRetry.Start();
+            return;
+        }
+        topologyRetry.Stop();
         foreach (var display in displays)
         {
             if (!windows.TryGetValue(display.DeviceName, out var window))
@@ -285,6 +289,7 @@ internal sealed class DesktopHost : IDisposable
 
     public void Dispose()
     {
+        topologyRetry.Stop();
         SystemEvents.DisplaySettingsChanged -= Changed;
         SystemEvents.UserPreferenceChanged -= PreferenceChanged;
         tray.Visible = false;

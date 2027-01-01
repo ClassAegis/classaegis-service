@@ -32,3 +32,16 @@ foreach (int height in new[] { 1, 2, 3, 16, 32, 1080 })
         throw new InvalidOperationException($"{mode} {dpi} DPI: {window} does not fit inside {area}");
 }
 Console.WriteLine("PASS: placement on mixed DPI, negative origins, resized work areas, fullscreen, and 540 small or full-sized areas.");
+
+var main = new Monitor("DISPLAY2", true);
+var other = new Monitor("DISPLAY1", false);
+Monitor[] Select(string key, params Monitor[] screens) => DisplaySelection.Select(screens, key, s => s.Name, s => s.Primary);
+if (!Select("all", other, main).SequenceEqual(new[] { main, other }) ||
+    !Select("all", main, other).SequenceEqual(new[] { main, other }) ||
+    !Select("primary", main with { Primary = false }, other with { Primary = true }).Select(s => s.Name).SequenceEqual(new[] { other.Name }) ||
+    Select("display1", main, other).Single() != other ||
+    Select("display1", main).Single() != main ||
+    Select("all").Length != 0)
+    throw new InvalidOperationException("Display selection did not follow topology.");
+Console.WriteLine("PASS: steady order, primary switch, unplug fallback and empty topology.");
+internal sealed record Monitor(string Name, bool Primary);

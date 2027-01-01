@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../cmd/widget/WindowPlacement.cs" Link="WindowPlacement.cs" />
+    <Compile Include="../../cmd/widget/DisplaySelection.cs" Link="DisplaySelection.cs" />
   </ItemGroup>
 </Project>

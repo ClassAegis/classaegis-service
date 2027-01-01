@@ -25,18 +25,23 @@ internal sealed class MessageQueue
     private readonly Action<QueueItem> present;
     private readonly Action dismiss;
     private readonly Func<string, bool> validDisplay;
+    private readonly Func<long> now;
+    private readonly Func<bool> hasInputDesktop;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private string? active;
     private bool stopping;
     internal WidgetState State { get; }
     internal static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-    internal MessageQueue(string file, Action<QueueItem> present, Action dismiss, Func<string, bool> validDisplay)
+    internal MessageQueue(string file, Action<QueueItem> present, Action dismiss, Func<string, bool> validDisplay,
+        Func<long>? clock = null, Func<bool>? hasInputDesktop = null)
     {
         this.file = file;
         this.present = present;
         this.dismiss = dismiss;
         this.validDisplay = validDisplay;
+        now = clock ?? (() => Now);
+        this.hasInputDesktop = hasInputDesktop ?? Program.HasInputDesktop;
         State = File.Exists(file) ? JsonSerializer.Deserialize<WidgetState>(File.ReadAllBytes(file), Protocol.Json)
             ?? throw new InvalidDataException("Widget state is empty") : new WidgetState();
         // Reserve the ID on disk before creating windows. A crash in that interval is
@@ -76,18 +81,18 @@ internal sealed class MessageQueue
             return new Response(Item: State.Messages[i].Receipt);
         if (request.Spec is not { } spec || !Valid(spec))
             return new Response(Code: "E_PARAM", Error: "通知内容或参数无效");
-        if (!Program.HasInputDesktop())
+        if (!hasInputDesktop())
             return new Response(Code: "E_NO_INTERACTIVE_DESKTOP", Error: "当前会话没有可用的交互桌面");
         if (spec.Display is { } display && !validDisplay(display))
             return new Response(Code: "E_PARAM", Error: "目标显示器不可用");
-        long now = Now;
-        if (spec.ExpiresAt > 0 && spec.ExpiresAt <= now)
+        long time = now();
+        if (spec.ExpiresAt > 0 && spec.ExpiresAt <= time)
             return new Response(Code: "E_NOTIFICATION_EXPIRED", Error: "通知已过期");
-        State.Messages.RemoveAll(x => !Live(x.Receipt.State) && x.Receipt.UpdatedAt < now - 7 * 86400000L);
+        State.Messages.RemoveAll(x => !Live(x.Receipt.State) && x.Receipt.UpdatedAt < time - 7 * 86400000L);
         if (State.Messages.Count >= HistoryLimit || State.Messages.Count(x => Live(x.Receipt.State)) >= QueueLimit)
             return new Response(Code: "E_NOTIFICATION_QUEUE_FULL", Error: "通知队列或历史已满");
-        long deadline = Math.Min(spec.ExpiresAt > 0 ? spec.ExpiresAt : long.MaxValue, now + 300000);
-        State.Messages.Add(new QueueItem(new Receipt(id, spec.Mode, "queued", now, now, spec.TtlSeconds), spec, deadline));
+        long deadline = Math.Min(spec.ExpiresAt > 0 ? spec.ExpiresAt : long.MaxValue, time + 300000);
+        State.Messages.Add(new QueueItem(new Receipt(id, spec.Mode, "queued", time, time, spec.TtlSeconds), spec, deadline));
         Save();
         Advance();
         return new Response(Item: State.Messages[Find(id)].Receipt);
@@ -105,7 +110,7 @@ internal sealed class MessageQueue
         var item = State.Messages[i];
         State.Messages[i] = item with
         {
-            Receipt = item.Receipt with { State = state, UpdatedAt = Now, DisplayedAt = state == "displayed" ? Now : item.Receipt.DisplayedAt },
+            Receipt = item.Receipt with { State = state, UpdatedAt = now(), DisplayedAt = state == "displayed" ? now() : item.Receipt.DisplayedAt },
             Spec = Live(state) ? item.Spec : null,
             Deadline = deadline ?? item.Deadline,
         };
@@ -115,17 +120,17 @@ internal sealed class MessageQueue
     {
         if (stopping)
             return;
-        long now = Now;
+        long time = now();
         bool changed = false;
         for (int i = 0; i < State.Messages.Count; i++)
-            if (State.Messages[i].Receipt.State == "queued" && State.Messages[i].Deadline <= now)
+            if (State.Messages[i].Receipt.State == "queued" && State.Messages[i].Deadline <= time)
             {
                 Set(i, "expired");
                 changed = true;
             }
         if (changed)
             Save();
-        if (active is { } id && State.Messages[Find(id)].Deadline <= now)
+        if (active is { } id && State.Messages[Find(id)].Deadline <= time)
         {
             var state = State.Messages[Find(id)].Receipt.State;
             Finish(id, state == "starting" ? "failed" : "expired");
@@ -139,13 +144,13 @@ internal sealed class MessageQueue
                 timer.Stop();
                 return;
             }
-            if (!Program.HasInputDesktop())
+            if (!hasInputDesktop())
             {
                 timer.Start();
                 return;
             }
             active = State.Messages[i].Receipt.Id;
-            Set(i, "starting", Math.Min(State.Messages[i].Deadline, now + 5000));
+            Set(i, "starting", Math.Min(State.Messages[i].Deadline, time + 5000));
             Save();
             try { present(State.Messages[i]); }
             catch { Finish(active!, "failed"); }
@@ -153,16 +158,18 @@ internal sealed class MessageQueue
         timer.Start();
     }
 
+    internal bool CanPresent(string id) => active == id && State.Messages[Find(id)].Deadline > now();
+
     internal void Rendered(string id)
     {
-        if (active != id)
+        if (!CanPresent(id))
             return;
         int i = Find(id);
         if (State.Messages[i].Receipt.State != "starting")
             return;
         var item = State.Messages[i];
         var spec = item.Spec!;
-        long expires = Now + spec.TtlSeconds * 1000L;
+        long expires = now() + spec.TtlSeconds * 1000L;
         if (spec.ExpiresAt > 0)
             expires = Math.Min(expires, spec.ExpiresAt);
         Set(i, "displayed", expires);
@@ -192,7 +199,7 @@ internal sealed class MessageQueue
         if (i < 0)
             return 0;
         var item = State.Messages[i];
-        return item.Receipt.State == "starting" ? item.Receipt.TtlSeconds * 1000L : Math.Max(0, item.Deadline - Now);
+        return item.Receipt.State == "starting" ? item.Receipt.TtlSeconds * 1000L : Math.Max(0, item.Deadline - now());
     }
 
     internal void Stop()
