@@ -10,7 +10,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/ClassAegis/classaegis-service/internal/core"
+	"github.com/ClassAegis/classaegis-service/internal/legacyinstall"
 	"github.com/ClassAegis/classaegis-service/internal/platform"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -135,12 +135,20 @@ func grantCoreState() error {
 		}
 	}
 	private := filepath.Join(root, "core-private")
-	if err := os.Mkdir(private, 0700); err != nil && !os.IsExist(err) { return err }
-	if err := protectPath(private, false); err != nil { return err }
+	if err := os.Mkdir(private, 0700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	if err := protectPath(private, false); err != nil {
+		return err
+	}
 	ackDir := filepath.Join(root, "campus", "events", "acknowledged")
-	if err := os.Mkdir(ackDir, 0700); err != nil && !os.IsExist(err) { return err }
+	if err := os.Mkdir(ackDir, 0700); err != nil && !os.IsExist(err) {
+		return err
+	}
 	// Ability can read Core's acknowledgement journal, but cannot create acknowledgements.
-	if err := protectPath(ackDir, true); err != nil { return err }
+	if err := protectPath(ackDir, true); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -148,7 +156,7 @@ func maintainCore(root, action string) error {
 	bin := filepath.Join(root, "bin")
 	exe := filepath.Join(bin, "ClassAegisCore.exe")
 	conf := filepath.Join(root, "conf", "config.toml")
-	installed := core.ServiceInstalled(bin)
+	installed := legacyinstall.ServiceInstalled(bin)
 	if !installed && action != "install-service" {
 		return nil
 	}
@@ -162,7 +170,7 @@ func maintainCore(root, action string) error {
 			}
 		}
 		if !installed {
-			if err := core.StageLegacyCredentials(func(path string) error { return protectPath(path, false) }); err != nil {
+			if err := legacyinstall.StageLegacyCredentials(func(path string) error { return protectPath(path, false) }); err != nil {
 				return err
 			}
 		}
@@ -174,10 +182,10 @@ func maintainCore(root, action string) error {
 	defer manager.Disconnect()
 	var service *mgr.Service
 	if installed {
-		service, err = manager.OpenService(core.ServiceName)
+		service, err = manager.OpenService(legacyinstall.ServiceName)
 	} else {
 		cfg := mgr.Config{StartType: mgr.StartAutomatic, DisplayName: "课佑核心服务", ServiceStartName: "NT SERVICE\\ClassAegisCore", ErrorControl: mgr.ErrorNormal}
-		service, err = manager.CreateService(core.ServiceName, exe, cfg, "-service", "-config", conf)
+		service, err = manager.CreateService(legacyinstall.ServiceName, exe, cfg, "-service", "-config", conf)
 	}
 	if err != nil {
 		return err

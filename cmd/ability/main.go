@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/ClassAegis/classaegis-service/internal/ability"
-	"github.com/ClassAegis/classaegis-service/internal/core"
-	"github.com/ClassAegis/classaegis-service/internal/core/logx"
+	"github.com/ClassAegis/classaegis-service/internal/legacyinstall"
+	"github.com/ClassAegis/classaegis-service/internal/logx"
 	win "github.com/ClassAegis/classaegis-service/internal/platform/windows"
 
 	"github.com/ClassAegis/classaegis-service/internal/ability/audit"
@@ -32,7 +32,7 @@ func main() {
 		log.Printf("file log disabled: %v", err)
 	}
 
-	cfg, err := core.LoadConfig(*configPath)
+	cfg, err := legacyinstall.LoadConfig(*configPath)
 	if err != nil {
 		log.Fatalf("load config failed: %v", err)
 	}
@@ -156,7 +156,7 @@ func main() {
 	}
 }
 
-func startScheduledJobs(cfg *core.Config, avEng *av.Engine, cleanEng *clean.Engine) {
+func startScheduledJobs(cfg *legacyinstall.Config, avEng *av.Engine, cleanEng *clean.Engine) {
 	if avEng != nil && cfg.Av.ScanIntervalHours > 0 {
 		go runOnInterval("av-scan", time.Duration(cfg.Av.ScanIntervalHours)*time.Hour, func() {
 			mode := cfg.Av.ScanMode

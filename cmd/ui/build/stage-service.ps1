@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 param([string]$MpvRoot = $env:CLASSAEGIS_MPV_DIR)
 $ErrorActionPreference = 'Stop'
+throw 'Installer assembly is disabled on the kernel migration branch. See docs/external-kernel-migration.md.'
 $uiRoot = Split-Path -Parent $PSScriptRoot
 $repoRoot = Resolve-Path (Join-Path $uiRoot '..\..')
 $stageRoot = Join-Path $PSScriptRoot 'stage'
@@ -23,11 +24,8 @@ Push-Location $repoRoot
 try {
   $targets = @(
     @{ Name = 'ClassAegisSetup.exe'; Package = './cmd/installerhelper'; Gui = $true },
-    @{ Name = 'ClassAegisCore.exe'; Package = './cmd/core'; Gui = $false },
     @{ Name = 'ClassAegisAbility.exe'; Package = './cmd/ability'; Gui = $false },
     @{ Name = 'ClassAegisLauncher.exe'; Package = './cmd/launcher'; Gui = $true },
-    @{ Name = 'ClassAegisCtl.exe'; Package = './cmd/ocmctl'; Gui = $false },
-    @{ Name = 'ClassAegisDebug.exe'; Package = './cmd/agent'; Gui = $false },
     @{ Name = 'ClassAegisScreen.exe'; Package = './cmd/screenserver'; Gui = $false }
   )
   foreach ($target in $targets) {
@@ -58,11 +56,8 @@ try {
 
   $requiredFiles = @(
     'ClassAegisSetup.exe',
-    'ClassAegisCore.exe',
     'ClassAegisAbility.exe',
     'ClassAegisLauncher.exe',
-    'ClassAegisCtl.exe',
-    'ClassAegisDebug.exe',
     'ClassAegisScreen.exe',
     'widget\ClassAegisWidget.exe',
     'widget\hostfxr.dll',

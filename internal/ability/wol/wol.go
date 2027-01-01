@@ -8,8 +8,6 @@ package wol
 import (
 	"errors"
 	"log"
-
-	"github.com/ClassAegis/classaegis-service/internal/core/netops"
 )
 
 // NetExecFunc delegates one network operation to core. Injectable for
@@ -88,13 +86,13 @@ func (e *Engine) handleWake(payload map[string]any) (bool, string, string, map[s
 	for _, key := range []string{"mac", "macs"} {
 		switch v := args[key].(type) {
 		case string:
-			if _, err := netops.ParseMAC(v); err != nil {
+			if _, err := parseMAC(v); err != nil {
 				return false, "E_PARAM", err.Error(), nil
 			}
 		case []any:
 			for _, item := range v {
 				m, _ := item.(string)
-				if _, err := netops.ParseMAC(m); err != nil {
+				if _, err := parseMAC(m); err != nil {
 					return false, "E_PARAM", err.Error(), nil
 				}
 			}

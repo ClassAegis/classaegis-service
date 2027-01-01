@@ -22,8 +22,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/ClassAegis/classaegis-service/internal/core"
-	"github.com/ClassAegis/classaegis-service/internal/core/logx"
+	"github.com/ClassAegis/classaegis-service/internal/legacyinstall"
+	"github.com/ClassAegis/classaegis-service/internal/logx"
 )
 
 const mutexName = `Local\ClassAegis.Launcher`
@@ -175,7 +175,7 @@ func resolveConfigPath(configFlag, binDir string) string {
 
 // configValid reports whether the config loads and validates.
 func configValid(path string) bool {
-	_, err := core.LoadConfig(path)
+	_, err := legacyinstall.LoadConfig(path)
 	return err == nil
 }
 
@@ -226,7 +226,7 @@ func withinDir(dir, path string) bool {
 }
 
 func (s *supervisor) start(c *child) {
-	if c == s.core && core.ServiceInstalled(s.dir) {
+	if c == s.core && legacyinstall.ServiceInstalled(s.dir) {
 		return
 	}
 	s.mu.Lock()
@@ -359,7 +359,7 @@ func (s *supervisor) watch() {
 		}
 
 		for _, c := range []*child{s.ability, s.core} {
-			if c == s.core && core.ServiceInstalled(s.dir) {
+			if c == s.core && legacyinstall.ServiceInstalled(s.dir) {
 				continue
 			}
 			if !c.alive() {
