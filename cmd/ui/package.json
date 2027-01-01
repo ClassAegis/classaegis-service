@@ -1,6 +1,6 @@
 {
   "name": "classaegis-service-ui",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "private": true,
   "description": "ClassAegisService desktop service",
   "scripts": {

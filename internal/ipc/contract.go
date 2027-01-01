@@ -86,7 +86,7 @@ type EventRequest struct {
 	Result map[string]any `json:"result"`
 }
 
-const ComponentVersion = "0.1.20"
+const ComponentVersion = "0.1.21"
 
 // RegisterRequest is sent by ability so Core can publish a complete
 // capability inventory in its next heartbeat and expose health details to UI.
