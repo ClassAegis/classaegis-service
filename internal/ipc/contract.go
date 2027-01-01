@@ -6,8 +6,22 @@ package ipc
 
 import (
 	"net/http"
+	"regexp"
 	"time"
 )
+
+var localTaskID = regexp.MustCompile("^ui-[a-f0-9]{32}$")
+
+func ValidLocalTaskID(id string) bool { return localTaskID.MatchString(id) }
+
+const LocalTaskDataLimit = 64 << 10
+
+// LocalExecution is Ability's evidence for a single local task. A saved
+// acceptance without a live handler or final response remains unconfirmed.
+type LocalExecution struct {
+	State    string           `json:"state"`
+	Response *ExecuteResponse `json:"response,omitempty"`
+}
 
 const (
 	// CorePort serves /register /status /event on loopback.
@@ -77,6 +91,7 @@ const ComponentVersion = "0.1.15"
 // RegisterRequest is sent by ability so Core can publish a complete
 // capability inventory in its next heartbeat and expose health details to UI.
 type RegisterRequest struct {
+	Health       map[string]string `json:"health,omitempty"`
 	Unavailable  map[string]string `json:"unavailable,omitempty"`
 	Version      string            `json:"version"`
 	Capabilities []string          `json:"capabilities"`
