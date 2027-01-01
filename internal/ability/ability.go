@@ -131,6 +131,10 @@ func (h *Host) Serve() error {
 			go desktop.runWidgetObserver(ctx)
 		}
 	}
+	executions := newLocalExecutions()
+	mux.HandleFunc("GET /ui/execution", func(w http.ResponseWriter, r *http.Request) {
+		h.localExecution(w, r, executions)
+	})
 	mux.HandleFunc("GET /capabilities", func(w http.ResponseWriter, r *http.Request) {
 		if !ipc.CheckToken(r, h.token) {
 			http.Error(w, "forbidden", 403)
@@ -154,9 +158,25 @@ func (h *Host) Serve() error {
 			http.Error(rw, "bad request", http.StatusBadRequest)
 			return
 		}
-		ok, code, message, result := h.ExecuteCommand(req.MsgID, req.Type, req.Payload)
+		tracked := ipc.ValidLocalTaskID(req.MsgID)
+		if tracked {
+			if err := executions.accept(req.MsgID); err != nil {
+				http.Error(rw, "local execution was not accepted", http.StatusConflict)
+				log.Printf("[ability] local task %s acceptance rejected: %v", req.MsgID, err)
+				return
+			}
+		}
+		out := ipc.ExecuteResponse{Code: "E_EXECUTION_UNCERTAIN", Message: "能力服务执行异常，无法确认结果"}
+		if tracked {
+			func() {
+				defer func() { executions.finish(req.MsgID, out) }()
+				out.OK, out.Code, out.Message, out.Result = h.ExecuteCommand(req.MsgID, req.Type, req.Payload)
+			}()
+		} else {
+			out.OK, out.Code, out.Message, out.Result = h.ExecuteCommand(req.MsgID, req.Type, req.Payload)
+		}
 		rw.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(rw).Encode(ipc.ExecuteResponse{OK: ok, Code: code, Message: message, Result: result})
+		_ = json.NewEncoder(rw).Encode(out)
 	})
 	addr := "127.0.0.1:" + strconv.Itoa(ipc.AbilityPort)
 	log.Printf("[ability] listening on %s", addr)
