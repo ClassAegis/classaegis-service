@@ -250,3 +250,19 @@ func TestErrorReplies(t *testing.T) {
 		}
 	}
 }
+
+func TestDatabaseHealthRequiresLoadedVersion(t *testing.T) {
+	for _, raw := range []string{"ClamAV 1.4.7", "ClamAV 1.4.7/0/Sat Dec 26 14:27:06 2026", "ClamAV 1.4.7/28222/invalid", "ClamAV /28222/Sat Dec 26 14:27:06 2026"} {
+		if _, _, valid := parseDatabaseVersion(raw); valid {
+			t.Fatal(raw)
+		}
+	}
+	if n, _, valid := parseDatabaseVersion("ClamAV 1.4.7/28222/Sat Dec 26 14:27:06 2026"); !valid || n != "28222" {
+		t.Fatal(n)
+	}
+	status := New(Options{Address: mockClamd(t)}).databaseStatus()
+	t.Log(status)
+	if status["reachable"] != true || status["loaded"] != false || status["reason"] == nil {
+		t.Fatal(status)
+	}
+}

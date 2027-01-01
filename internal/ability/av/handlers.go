@@ -4,7 +4,9 @@ package av
 import (
 	"context"
 	"errors"
+	"github.com/ClassAegis/classaegis-service/internal/ipc"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -99,12 +101,26 @@ func dbInfo(db *SignatureDB) map[string]any {
 }
 
 func (e *Engine) databaseStatus() map[string]any {
-	version, err := e.client.request(context.Background(), "VERSION", nil)
-	status := map[string]any{"loaded": false, "mode": e.opts.UpdateMode, "deployment": e.opts.Deployment, "maxFileSizeMB": e.opts.MaxFileSizeMB}
-	if err != nil || !strings.HasPrefix(version, "ClamAV ") {
-		status["reason"] = "ClamAV 服务不可用，请检查病毒库与服务日志"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return e.probeDatabase(ctx)
+}
+
+func (e *Engine) probeDatabase(ctx context.Context) map[string]any {
+	status := map[string]any{"loaded": false, "reachable": false, "mode": e.opts.UpdateMode, "deployment": e.opts.Deployment, "maxFileSizeMB": e.opts.MaxFileSizeMB}
+	if e.client.ping(ctx) != nil {
+		status["reason"] = "ClamAV 服务不可达，请检查服务状态"
 		return status
 	}
+	version, err := e.client.request(ctx, "VERSION", nil)
+	status["reachable"] = true
+	number, updated, valid := parseDatabaseVersion(version)
+	if err != nil || !valid {
+		status["reason"] = "ClamAV 可达，无法确认已加载的病毒库"
+		return status
+	}
+	status["databaseVersion"] = number
+	status["updated"] = updated.Format(time.RFC3339)
 	status["loaded"] = true
 	status["version"] = version
 	return status
@@ -193,11 +209,26 @@ func (e *Engine) handleQuarantineDelete(payload map[string]any) (bool, string, s
 	return true, "", "", map[string]any{"deleted": it.ID}
 }
 
-func (e *Engine) Unavailable() map[string]string {
-	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
-	defer cancel()
-	if e.client.ping(ctx) != nil {
-		return map[string]string{"AV_SCAN": "ClamAV 未就绪，请检查病毒库和服务状态"}
+func parseDatabaseVersion(raw string) (string, time.Time, bool) {
+	parts := strings.SplitN(raw, "/", 3)
+	if len(parts) != 3 || !strings.HasPrefix(parts[0], "ClamAV ") || strings.TrimSpace(parts[0][7:]) == "" {
+		return "", time.Time{}, false
 	}
-	return nil
+	n, err := strconv.ParseUint(parts[1], 10, 32)
+	if err != nil || n == 0 {
+		return "", time.Time{}, false
+	}
+	date, err := time.ParseInLocation(time.ANSIC, strings.TrimSpace(parts[2]), time.Local)
+	return parts[1], date, err == nil
+}
+
+func (e *Engine) CheckHealth(reg *ipc.RegisterRequest) {
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	defer cancel()
+	status := e.probeDatabase(ctx)
+	if reason, ok := status["reason"].(string); ok {
+		reg.Unavailable["AV_SCAN"] = reason
+		return
+	}
+	reg.Health["clamav"] = status["version"].(string)
 }

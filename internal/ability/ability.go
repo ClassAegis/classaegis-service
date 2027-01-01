@@ -87,8 +87,11 @@ func (h *Host) CommandTypes() []string {
 }
 
 func (h *Host) Inventory() ipc.RegisterRequest {
-	reg := ipc.RegisterRequest{Version: ipc.ComponentVersion, Capabilities: []string{}, Unavailable: map[string]string{}}
+	reg := ipc.RegisterRequest{Health: map[string]string{}, Version: ipc.ComponentVersion, Capabilities: []string{}, Unavailable: map[string]string{}}
 	for _, module := range h.abilities {
+		if probe, ok := module.(interface{ CheckHealth(*ipc.RegisterRequest) }); ok {
+			probe.CheckHealth(&reg)
+		}
 		if probe, ok := module.(interface{ Unavailable() map[string]string }); ok {
 			for command, reason := range probe.Unavailable() {
 				reg.Unavailable[command] = reason
