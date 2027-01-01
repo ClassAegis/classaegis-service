@@ -19,6 +19,11 @@ function bridge() {
 }
 
 export function refreshTasks() {
+  if (status.value?.readOnly) {
+    taskState.tasks = []
+    taskState.error = status.value.unavailable?.EXECUTION || '本机任务尚未接入'
+    return Promise.resolve()
+  }
   if (inFlight) return inFlight
   const epoch = visibilityEpoch
   inFlight = Promise.resolve().then(async () => {

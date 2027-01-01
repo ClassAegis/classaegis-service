@@ -41,7 +41,7 @@ impl Lifecycle {
 pub struct MainWindow {
     lifecycle: Mutex<Lifecycle>,
     timer: mpsc::Sender<TimerCommand>,
-    core_watch: Mutex<Option<(String, TcpStream)>>,
+    core_watch: Mutex<Option<(String, Box<dyn FnOnce() + Send>)>>,
 }
 
 pub(crate) struct CoreWatchGuard<'a>(&'a MainWindow);
@@ -104,6 +104,11 @@ impl MainWindow {
     }
 
     pub(crate) fn begin_core_watch(&self, key: &str, socket: &TcpStream) -> Result<CoreWatchGuard<'_>, String> {
+        let socket = socket.try_clone().map_err(|err| err.to_string())?;
+        self.attach_core_watch(key, move || { let _ = socket.shutdown(Shutdown::Both); })
+    }
+
+    pub(crate) fn attach_core_watch(&self, key: &str, cancel: impl FnOnce() + Send + 'static) -> Result<CoreWatchGuard<'_>, String> {
         let state = self.lifecycle.lock().unwrap();
         if !state.active || state.destroying {
             return Err("窗口已暂停同步".into());
@@ -112,14 +117,16 @@ impl MainWindow {
         if watch.is_some() {
             return Err("已有状态同步请求".into());
         }
-        *watch = Some((key.into(), socket.try_clone().map_err(|err| err.to_string())?));
+        *watch = Some((key.into(), Box::new(cancel)));
         Ok(CoreWatchGuard(self))
     }
 
     pub(crate) fn cancel_core_watch(&self, key: Option<&str>) {
-        if let Some((current, socket)) = self.core_watch.lock().unwrap().as_ref() {
+        let mut watch = self.core_watch.lock().unwrap();
+        if let Some((current, cancel)) = watch.as_mut() {
             if key.is_none() || key == Some(current.as_str()) {
-                let _ = socket.shutdown(Shutdown::Both);
+                // Reserve this slot until the in-flight guard drops.
+                std::mem::replace(cancel, Box::new(|| {}))();
             }
         }
     }

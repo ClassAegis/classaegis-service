@@ -25,10 +25,16 @@ const state = computed(() => ({
 const checkedLabel = computed(() => lastChecked.value ? new Date(lastChecked.value).toLocaleTimeString('zh-CN', {hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '等待首次检查')
 const serviceRows = computed(() => {
   const known = loaded.value && !error.value && !!status.value
+  const readOnly = known && status.value.readOnly
+  const abilityDetail = known && status.value.abilityAlive
+    ? readOnly
+      ? `本会话已上报 ${status.value.reportedCapabilities?.length || 0} 项能力，任务执行尚未接入`
+      : `已识别 ${status.value.capabilities?.length || 0} 项可用指令`
+    : known ? status.value.unavailable?.ABILITY || '请检查能力服务是否启动' : '核心服务就绪后检查'
   return [
     { label:'核心服务', detail: known ? '本机服务响应正常' : loaded.value ? '无法连接本机核心服务' : '正在读取', tone:known?'ok':loaded.value?'offline':'loading', value:known?'正常':loaded.value?'不可达':'检查中', icon:ShieldIcon },
-    { label:'连接通道', detail:known ? status.value.localOnly?'本地模式，云平台尚未配置':status.value.connected?'设备连接已建立':'等待连接管理端':'核心服务就绪后检查', tone:known ? (status.value.localOnly || status.value.connected)?'ok':'partial':'loading', value:known ? status.value.localOnly?'本地模式':status.value.connected?'已连接':'未连接':'待检查', icon:Connection },
-    { label:'能力服务', detail:known ? status.value.abilityAlive?`已识别 ${status.value.capabilities?.length || 0} 项可用指令`:(status.value.unavailable?.ABILITY || '请检查能力服务是否启动'):'核心服务就绪后检查', tone:known ? status.value.abilityAlive?'ok':'partial':'loading', value:known ? status.value.abilityAlive?'运行中':'未就绪':'待检查', icon:Monitor },
+    { label:'连接通道', detail:known ? status.value.localOnly?(readOnly?'仅提供本机状态':'本地模式，云平台尚未配置'):status.value.connected?(readOnly?'校内 Nexus 心跳正常':'设备连接已建立'):(readOnly?'等待校内 Nexus 心跳':'等待连接管理端'):'核心服务就绪后检查', tone:known ? (status.value.localOnly || status.value.connected)?'ok':'partial':'loading', value:known ? status.value.localOnly?'本地模式':status.value.connected?'已连接':'未连接':'待检查', icon:Connection },
+    { label:'能力服务', detail:abilityDetail, tone:known ? status.value.abilityAlive?'ok':'partial':'loading', value:known ? status.value.abilityAlive?(readOnly?'已登记':'运行中'):'未就绪':'待检查', icon:Monitor },
   ]
 })
 const quickActions = [

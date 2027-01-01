@@ -56,6 +56,7 @@ const requirements = {
 export function unavailable(page) {
   if (!requirements[page]) return ''
   if (!loaded.value) return '正在读取功能'
+  if (status.value?.readOnly) return status.value.unavailable?.EXECUTION || '本机任务尚未接入'
   if (!status.value?.abilityAlive) return '能力服务未就绪'
   const command = requirements[page]
   if (command && !status.value.capabilities?.includes(command)) return '本机未启用此功能'

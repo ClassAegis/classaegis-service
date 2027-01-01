@@ -3,6 +3,10 @@ use std::{fs, io::{Read, Write}, net::{SocketAddr, TcpStream}, time::Duration};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
+#[cfg(windows)]
+#[path = "status_pipe.rs"]
+mod status_pipe;
+
 pub(crate) fn local_token(content: &str) -> Result<String, String> {
     let cfg: toml::Value = toml::from_str(content).map_err(|_| "配置文件 TOML 格式错误".to_string())?;
     let token = cfg.get("agent").and_then(|x| x.get("ipc_token")).and_then(|x| x.as_str())
@@ -14,15 +18,46 @@ pub(crate) fn local_token(content: &str) -> Result<String, String> {
     Ok(token)
 }
 
-fn request(app: &AppHandle, method: &str, path: &str, body: Value) -> Result<Value, String> {
-    request_impl(app, method, path, body, None)
+async fn request(app: AppHandle, method: &'static str, path: String, body: Value, watch: Option<String>) -> Result<Value, String> {
+    let content = tauri::async_runtime::spawn_blocking(|| {
+        let config = super::runtime_paths::config_path()?;
+        fs::read_to_string(&config).map_err(|error| format!("无法读取配置文件 {}：{error}", config.display()))
+    }).await.map_err(|e| e.to_string())??;
+    let cfg: toml::Value = toml::from_str(&content).map_err(|_| "配置文件 TOML 格式错误".to_string())?;
+    if cfg.get("agent").and_then(|x| x.get("external_core")).and_then(toml::Value::as_bool) == Some(true) {
+        return external_request(&app, method, &path, &cfg, watch.as_deref()).await;
+    }
+    let token = local_token(&content)?;
+    tauri::async_runtime::spawn_blocking(move || request_impl(&app, method, &path, body, watch.as_deref(), &token))
+        .await.map_err(|e| e.to_string())?
 }
 
-fn request_impl(app: &AppHandle, method: &str, path: &str, body: Value, watch: Option<&str>) -> Result<Value, String> {
-    let config = super::runtime_paths::config_path()?;
-    let content = fs::read_to_string(&config)
-        .map_err(|error| format!("无法读取配置文件 {}：{error}", config.display()))?;
-    let token = local_token(&content)?;
+#[cfg(windows)]
+async fn external_request(app: &AppHandle, method: &str, path: &str, cfg: &toml::Value, watch: Option<&str>) -> Result<Value, String> {
+    let token = cfg.get("agent").and_then(|x| x.get("ipc_token")).and_then(toml::Value::as_str)
+        .filter(|x| (32..=128).contains(&x.len()) && x.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'_' || ch == b'-'))
+        .ok_or("私有 Core 需要单独配置本机 IPC 凭据")?;
+    let payload = match (method, path) {
+        ("GET", "/status") => json!({"op":"status","token":token}),
+        ("GET", p) if p.starts_with("/ui/changes?cursor=") =>
+            json!({"op":"changes","cursor":p.trim_start_matches("/ui/changes?cursor="),"token":token}),
+        _ => return Err("私有 Core 当前只开放本机状态查询，任务功能尚不可用".into()),
+    };
+    let main = app.try_state::<super::main_window::MainWindow>();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let _guard = match watch {
+        Some(key) => Some(main.as_ref().ok_or("主窗口不可用")?.attach_core_watch(key, move || { let _ = stop.send(()); })?),
+        None => None,
+    };
+    status_pipe::request(payload, watch.map(|_| stopped)).await
+}
+
+#[cfg(not(windows))]
+async fn external_request(_: &AppHandle, _: &str, _: &str, _: &toml::Value, _: Option<&str>) -> Result<Value, String> {
+    Err("私有 Core 本机接口仅支持 Windows".into())
+}
+
+fn request_impl(app: &AppHandle, method: &str, path: &str, body: Value, watch: Option<&str>, token: &str) -> Result<Value, String> {
     let address = SocketAddr::from(([127, 0, 0, 1], super::CORE_PORT));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).map_err(|_| "Core 不可达，请检查核心服务".to_string())?;
     let main = app.try_state::<super::main_window::MainWindow>();
@@ -66,21 +101,20 @@ fn allowed(action: &str) -> bool {
 
 #[tauri::command]
 pub async fn get_status(app: AppHandle) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || request(&app,"GET","/status",Value::Null)
-        .map(|data| json!({"ok":true,"data":data}))).await.map_err(|e| e.to_string())?
+    request(app, "GET", "/status".into(), Value::Null, None).await
+        .map(|data| json!({"ok":true,"data":data}))
 }
 
 #[tauri::command]
 pub async fn get_hardware_usage(app: AppHandle) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || request(&app, "GET", "/ui/hardware/usage", Value::Null))
-        .await.map_err(|e| e.to_string())?
+    request(app, "GET", "/ui/hardware/usage".into(), Value::Null, None).await
 }
 
 #[tauri::command]
 pub async fn start_local_task(app: AppHandle, action: String, payload: Value, confirmed: bool, request_id: Option<String>) -> Result<Value, String> {
     if !allowed(&action) { return Err("此操作尚未接入桌面程序".into()); }
     if !payload.is_object() || payload.to_string().len() > 60 * 1024 { return Err("操作参数无效或过大".into()); }
-    tauri::async_runtime::spawn_blocking(move || request(&app,"POST","/ui/tasks",json!({"type":action,"payload":payload,"confirmed":confirmed,"requestId":request_id.unwrap_or_default()}))).await.map_err(|e| e.to_string())?
+    request(app, "POST", "/ui/tasks".into(), json!({"type":action,"payload":payload,"confirmed":confirmed,"requestId":request_id.unwrap_or_default()}), None).await
 }
 
 fn watch_key(key: &str) -> bool {
@@ -92,9 +126,7 @@ pub async fn wait_core_change(app: AppHandle, key: String, cursor: String) -> Re
     if !watch_key(&key) || cursor.len() > 100 || !cursor.bytes().all(|ch| ch.is_ascii_hexdigit() || ch == b'-') {
         return Err("状态同步参数无效".into());
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        request_impl(&app, "GET", &format!("/ui/changes?cursor={cursor}"), Value::Null, Some(&key))
-    }).await.map_err(|e| e.to_string())?
+    request(app, "GET", format!("/ui/changes?cursor={cursor}"), Value::Null, Some(key)).await
 }
 
 #[tauri::command]
@@ -108,13 +140,13 @@ pub fn stop_core_watch(app: AppHandle, key: String) {
 
 #[tauri::command]
 pub async fn list_local_tasks(app: AppHandle) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || request(&app,"GET","/ui/tasks",Value::Null)).await.map_err(|e| e.to_string())?
+    request(app, "GET", "/ui/tasks".into(), Value::Null, None).await
 }
 
 #[tauri::command]
 pub async fn cancel_local_task(app: AppHandle, id: String) -> Result<Value, String> {
     if id.len()>100 || !id.starts_with("ui-") { return Err("非法任务编号".into()); }
-    tauri::async_runtime::spawn_blocking(move || request(&app,"POST","/ui/tasks/cancel",json!({"id":id}))).await.map_err(|e| e.to_string())?
+    request(app, "POST", "/ui/tasks/cancel".into(), json!({"id":id}), None).await
 }
 
 #[cfg(test)]

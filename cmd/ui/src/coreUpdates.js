@@ -32,10 +32,10 @@ export function useCoreUpdates() {
       const update = await bridge.waitCoreChange(current.key, current.cursor)
       if (subscription !== current) return
       if (!update?.cursor || !update.tasksVersion) throw Error('Core 返回的状态同步格式错误')
-      usePolling.value = false
       if (update.status) applyCoreStatus(update.status)
+      usePolling.value = false
       if (current.tasksVersion !== update.tasksVersion) {
-        await refreshTasksAfterChange(() => subscription === current)
+        if (!update.status?.readOnly) await refreshTasksAfterChange(() => subscription === current)
         if (subscription !== current) return
         current.tasksVersion = update.tasksVersion
       }
