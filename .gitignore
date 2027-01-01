@@ -45,3 +45,9 @@ release/
 *.db
 *.sqlite
 *.sqlite3
+
+# Widget regression projects
+/tests/widget/bin/
+/tests/widget/obj/
+/tests/widget-state/bin/
+/tests/widget-state/obj/
