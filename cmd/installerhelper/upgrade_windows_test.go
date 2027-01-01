@@ -11,6 +11,7 @@ import (
 )
 
 func TestUpgradeRecovery(t *testing.T) {
+	const widgetPath = `bin\widget\ClassAegisWidget.exe`
 	root := t.TempDir()
 	source := filepath.Join(t.TempDir(), "components.json")
 	must := func(err error) {
@@ -33,7 +34,9 @@ func TestUpgradeRecovery(t *testing.T) {
 	}
 	var items []component
 	for _, name := range components {
-		put(name, "old")
+		if name != widgetPath {
+			put(name, "old")
+		}
 		if name != "ClassAegisService.exe" {
 			items = append(items, component{name, 3, fmt.Sprintf("%x", sha256.Sum256([]byte("new")))})
 		}
@@ -52,7 +55,12 @@ func TestUpgradeRecovery(t *testing.T) {
 	}
 	must(rollback(root, source))
 	for _, name := range components {
-		check(name, "old")
+		if name != widgetPath {
+			check(name, "old")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, widgetPath)); !os.IsNotExist(err) {
+		t.Fatalf("rollback should remove the newly introduced Widget, got %v", err)
 	}
 	check("conf/config.toml", "existing identity")
 	must(backup(root, source))
@@ -73,5 +81,6 @@ func TestUpgradeRecovery(t *testing.T) {
 	must(verify(root, source))
 	must(commit(root, source))
 	check(components[0], "new")
+	check(widgetPath, "new")
 	check("conf/config.toml", "existing identity")
 }

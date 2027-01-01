@@ -3,14 +3,23 @@ package main
 
 import (
 	"fmt"
-	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/windows"
 )
 
 // sc.exe showsid ClassAegisCore, valid before SCM registration.
 const coreSID = "S-1-5-80-4050093494-510516246-2702723982-3976995981-3254762198"
+
+// Identify installations using the pre-Widget package layout. New components
+// are required by the incoming manifest, which is verified separately.
+var installedManifestBaseline = []string{
+	`bin\clamav\clamd.exe`, `bin\clamav\freshclam.exe`, `bin\ClassAegisLauncher.exe`,
+	`bin\ClassAegisCore.exe`, `bin\ClassAegisAbility.exe`, `bin\ClassAegisDebug.exe`,
+	`bin\ClassAegisCtl.exe`, `bin\ClassAegisScreen.exe`, `bin\mpv.exe`, `bin\ClassAegisSetup.exe`,
+}
 
 func rejectLink(path string) error {
 	p, err := windows.UTF16PtrFromString(path)
@@ -73,6 +82,18 @@ func repairACL(root string) error {
 	if err != nil {
 		return err
 	}
+	if err = validateInstallRoot(root); err != nil {
+		return err
+	}
+	return filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return protectPath(path, true)
+	})
+}
+
+func validateInstallRoot(root string) error {
 	if len(filepath.VolumeName(root)) != 2 {
 		return fmt.Errorf("select a dedicated local NTFS directory")
 	}
@@ -96,13 +117,8 @@ func repairACL(root string) error {
 				}
 			}
 		}
-		if _, err := os.Stat(filepath.Join(root, backupDir)); os.IsNotExist(err) {
-			if _, err := manifest(filepath.Join(root, "components.json")); err != nil {
-				return fmt.Errorf("expected empty directory or existing installation: %w", err)
-			}
-		}
 	}
-	// Validate the full tree before applying inheritable rights.
+	// Validate the full tree before opening the manifest or applying rights.
 	if err = filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -111,10 +127,14 @@ func repairACL(root string) error {
 	}); err != nil {
 		return err
 	}
-	return filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
-		if err != nil {
+	if len(entries) > 0 {
+		if _, err := os.Stat(filepath.Join(root, backupDir)); os.IsNotExist(err) {
+			if _, err := readManifest(filepath.Join(root, "components.json"), installedManifestBaseline); err != nil {
+				return fmt.Errorf("expected empty directory or existing installation: %w", err)
+			}
+		} else if err != nil {
 			return err
 		}
-		return protectPath(path, true)
-	})
+	}
+	return nil
 }

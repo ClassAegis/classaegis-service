@@ -24,6 +24,10 @@ type component struct {
 }
 
 func manifest(path string) ([]component, error) {
+	return readManifest(path, components)
+}
+
+func readManifest(path string, required []string) ([]component, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -43,7 +47,7 @@ func manifest(path string) ([]component, error) {
 		item.Path = name
 		seen[key] = true
 	}
-	for _, name := range components {
+	for _, name := range required {
 		if name != "ClassAegisService.exe" && !seen[strings.ToLower(name)] {
 			return nil, fmt.Errorf("missing component %s", name)
 		}
