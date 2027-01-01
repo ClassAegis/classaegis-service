@@ -24,7 +24,7 @@ import (
 type Agent struct {
 	cfg              *Config
 	osName           string
-	seen             *SeenSet
+	seen             *executionStore
 	client           paho.Client
 	dispatcher       *Dispatcher
 	heartbeat        *time.Ticker
@@ -50,7 +50,7 @@ type Agent struct {
 }
 
 func NewAgent(cfg *Config, exec Executor, osName string) (*Agent, error) {
-	seen, err := NewSeenSet(500)
+	seen, err := newExecutionStore()
 	if err != nil {
 		return nil, err
 	}

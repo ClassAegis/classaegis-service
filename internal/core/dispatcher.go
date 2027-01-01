@@ -3,6 +3,7 @@ package core
 
 import (
 	"encoding/json"
+	"github.com/ClassAegis/classaegis-service/internal/campus"
 	"log"
 	"strconv"
 )
@@ -17,17 +18,17 @@ type Executor interface {
 }
 
 // Dispatcher runs the command pipeline:
-// parse -> msgId dedup -> HMAC verify -> EXECUTING receipt -> execute -> final receipt.
+// parse -> HMAC verify -> durable task/device/action claim -> EXECUTING receipt -> execute -> final receipt.
 type Dispatcher struct {
 	executor    Executor
-	seen        *SeenSet
+	seen        *executionStore
 	secretFn    func() string
 	sendReceipt func(string)
 }
 
 func NewDispatcher(
 	executor Executor,
-	seen *SeenSet,
+	seen *executionStore,
 	secretFn func() string,
 	sendReceipt func(string),
 ) *Dispatcher {
@@ -60,44 +61,55 @@ func (d *Dispatcher) OnCommand(raw string) {
 		ts = NowMillis()
 	}
 
-	if !d.seen.Add(msgId) {
-		log.Printf("[dispatcher] duplicate msgId skipped: %s", msgId)
-		return
-	}
-
 	rawPayload := mustJSON(msg["payload"])
 	canonical, err := CanonicalForCommand(msgId, msgType, rawPayload, ts)
 	if err != nil {
 		log.Printf("[dispatcher] canonical failed: %v", err)
-		d.seen.Remove(msgId)
 		return
 	}
 	secret := d.secretFn()
-	if secret != "" && !Verify(secret, canonical, str(msg, "sig")) {
+	if secret == "" || !Verify(secret, canonical, str(msg, "sig")) {
 		log.Printf("[dispatcher] bad signature, msgId=%s", msgId)
 		d.receipt(msgId, "FAILED", nil, "E_BAD_SIG", "signature mismatch")
-		d.seen.Remove(msgId)
 		return
 	}
-
-	d.receipt(msgId, "EXECUTING", nil, "", "")
 
 	payload, _ := msg["payload"].(map[string]any)
-	if msgType == "CACHE_RESOURCE" {
-		go d.execute(msgId, msgType, payload)
+	identity, _ := payload["_execution"].(map[string]any)
+	key := executionKey{str(identity, "taskId"), str(identity, "deviceId"), msgType}
+	if key.TaskID == "" || key.DeviceID == "" {
+		d.receipt(msgId, "FAILED", nil, "E_TASK_IDENTITY", "signed taskId and deviceId required")
 		return
 	}
-	d.execute(msgId, msgType, payload)
+	path, prior, err := d.seen.claim(key)
+	if err != nil {
+		log.Printf("[dispatcher] cannot reserve execution: %v", err)
+		d.receipt(msgId, "FAILED", nil, "E_EXECUTION_STORAGE", "execution state unavailable")
+		return
+	}
+	if prior != nil {
+		d.receipt(msgId, prior.Status, prior.Result, prior.Code, prior.Message)
+		return
+	}
+	delete(payload, "_execution")
+	d.receipt(msgId, "EXECUTING", nil, "", "")
+	if msgType == "CACHE_RESOURCE" {
+		go d.execute(path, msgId, msgType, payload)
+		return
+	}
+	d.execute(path, msgId, msgType, payload)
 }
 
-func (d *Dispatcher) execute(msgId, msgType string, payload map[string]any) {
+func (d *Dispatcher) execute(path, msgId, msgType string, payload map[string]any) {
 	ok, code, message, result := d.executor.Execute(msgId, msgType, payload)
+	status := "FAILED"
 	if ok {
-		d.receipt(msgId, "SUCCESS", result, "", "")
-		return
+		status = "SUCCESS"
 	}
-	d.seen.Remove(msgId)
-	d.receipt(msgId, "FAILED", result, code, message)
+	if err := campus.Write(path, outcome{status, code, message, result}); err != nil {
+		log.Printf("[dispatcher] cannot persist execution result: %v", err)
+	}
+	d.receipt(msgId, status, result, code, message)
 }
 
 // receipt builds and sends a cmd/up receipt.

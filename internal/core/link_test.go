@@ -81,7 +81,7 @@ func TestReconnectAndBackgroundNotification(t *testing.T) {
 		msg := packets.NewControlPacket(packets.Publish).(*packets.PublishPacket)
 		msg.TopicName = down
 		ts := NowMillis()
-		payload := map[string]any{"body": "测试通知", "mode": "normal"}
+		payload := map[string]any{"_execution": map[string]any{"taskId": "link-task", "deviceId": "link-pc"}, "body": "测试通知", "mode": "normal"}
 		canonical, err := CanonicalForCommand("test-message", "SEND_MESSAGE", mustJSON(payload), ts)
 		must(err)
 		msg.Payload = []byte(mustJSON(map[string]any{"msgId": "test-message", "type": "SEND_MESSAGE", "payload": payload, "ts": ts, "sig": Sign(cfg.Device.DeviceSecret, canonical)}))

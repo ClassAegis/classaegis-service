@@ -2,80 +2,79 @@
 package core
 
 import (
+	"crypto/sha256"
 	"encoding/json"
-	"github.com/ClassAegis/classaegis-service/internal/platform"
-	"log"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
+
+	"github.com/ClassAegis/classaegis-service/internal/campus"
+	"github.com/ClassAegis/classaegis-service/internal/platform"
 )
 
-// SeenSet persists processed msgIds for idempotency across restarts.
-// Stored as JSON array in %ProgramData%\classaegis\seen.json, capped.
-type SeenSet struct {
-	mu   sync.Mutex
-	path string
-	max  int
-	ids  map[string]bool
+type executionKey struct {
+	TaskID   string
+	DeviceID string
+	Action   string
 }
 
-func NewSeenSet(maxEntries int) (*SeenSet, error) {
+type outcome struct {
+	Status  string
+	Code    string
+	Message string
+	Result  map[string]any
+}
 
-	dir := platform.DataDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+type executionStore struct{ dir string }
+
+func newExecutionStore() (*executionStore, error) {
+	dir := filepath.Join(platform.DataDir(), "executions")
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	s := &SeenSet{
-		path: filepath.Join(dir, "seen.json"),
-		max:  maxEntries,
-		ids:  make(map[string]bool),
-	}
-	data, err := os.ReadFile(s.path)
-	if err == nil {
-		var list []string
-		if json.Unmarshal(data, &list) == nil {
-			for _, id := range list {
-				s.ids[id] = true
-			}
-		}
-	}
-	return s, nil
+	return &executionStore{dir}, nil
 }
 
-// Add returns true if the id is new (first time seen).
-func (s *SeenSet) Add(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ids[id] {
-		return false
+// An atomic link arbitrates MQTT, pending pulls and overlapping processes.
+// Never release a claim on failure: the executor may already have had side effects.
+func (s *executionStore) claim(key executionKey) (string, *outcome, error) {
+	if key.TaskID == "" || key.DeviceID == "" || key.Action == "" {
+		return "", nil, errors.New("missing signed task identity")
 	}
-	s.ids[id] = true
-	if len(s.ids) > s.max {
-		// drop oldest entries: map has no order, so rebuild keeping last max.
-		// simple strategy: if oversized, keep only this new id and log.
-		s.ids = map[string]bool{id: true}
-		log.Printf("seen set overflow, reset to latest: %s", id)
-	}
-	s.saveLocked()
-	return true
-}
-
-// Remove drops an id (used on FAILED so a retry may re-execute).
-func (s *SeenSet) Remove(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.ids, id)
-	s.saveLocked()
-}
-
-func (s *SeenSet) saveLocked() {
-	list := make([]string, 0, len(s.ids))
-	for id := range s.ids {
-		list = append(list, id)
-	}
-	data, err := json.Marshal(list)
+	data, err := json.Marshal(key)
 	if err != nil {
-		return
+		return "", nil, err
 	}
-	_ = os.WriteFile(s.path, data, 0o644)
+	path := filepath.Join(s.dir, fmt.Sprintf("%x.json", sha256.Sum256(data)))
+	f, err := os.CreateTemp(s.dir, ".claim-*")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(`{"Status":"EXECUTING"}`)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return "", nil, err
+	}
+	if closeErr != nil {
+		return "", nil, closeErr
+	}
+	err = os.Link(f.Name(), path)
+	if errors.Is(err, os.ErrExist) {
+		var saved outcome
+		if err := campus.Read(path, &saved); err != nil {
+			// Empty or interrupted records are never evidence of success.
+			return "", nil, fmt.Errorf("unresolved execution claim: %w", err)
+		}
+		if saved.Status != "SUCCESS" && saved.Status != "FAILED" && saved.Status != "EXECUTING" {
+			return "", nil, errors.New("invalid execution record")
+		}
+		return path, &saved, nil
+	}
+	return path, nil, err
+
 }
