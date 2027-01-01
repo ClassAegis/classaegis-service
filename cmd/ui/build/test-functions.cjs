@@ -4,7 +4,9 @@ const fs = require('fs')
 const http = require('http')
 const path = require('path')
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright')
-const root = path.resolve('cmd/ui/dist-tauri')
+const status = require('./mock-status.cjs')
+const root = path.resolve(process.env.VITE_OUT_DIR || path.join(__dirname, '../dist-tauri'))
+const out = path.resolve(process.env.CLASSAEGIS_PREVIEW_DIR || 'out/design-preview')
 const server = http.createServer((req,res) => {
   const file = path.resolve(root, '.' + (req.url === '/' ? '/index.html' : req.url.split('?')[0]))
   if(!file.startsWith(root + path.sep))return res.writeHead(403).end()
@@ -16,10 +18,10 @@ const server = http.createServer((req,res) => {
   try {
     const page=await browser.newPage({viewport:{width:980,height:660}})
     const errors=[];page.on('pageerror',e=>errors.push(e.message))
-    await page.addInitScript(()=>{
+    await page.addInitScript(status=>{
       window.calls=[];window.mockTasks=[];window.rejectTasks=false
       window.ocm={
-        getStatus:async()=>({ok:true,data:{connected:true,abilityAlive:true}}),
+        getStatus:async()=>status,
         getAppInfo:async()=>({version:'0.1.2'}),minimizeWindow(){},closeWindow(){},
         listTasks:async()=>({tasks:JSON.parse(JSON.stringify(window.mockTasks))}),
         startTask:async(action,payload,confirmed)=>{
@@ -28,7 +30,8 @@ const server = http.createServer((req,res) => {
           const task={id:'ui-'+window.calls.length,type:action,createdAt:Date.now(),status:'SUCCESS',result:{}}
           if(action==='AV_SCAN'){task.status='EXECUTING';task.progress={percent:18,processed:12}}
           if(action==='AV_STATUS')task.result={scanning:false,db:{loaded:true,version:7}}
-          if(action==='CLEAN_SCAN')task.result={totalBytes:1024*payload.categories.length,categories:payload.categories.map(id=>({id,bytes:1024,files:1})),cancelled:false}
+          if(action==='AV_DB_INFO')task.result={loaded:true,version:'ClamAV 1.4.3/27500/2026-11-12',deployment:'embedded',mode:'offline'}
+          if(action==='CLEAN_SCAN')task.result={scanId:task.id,totalFiles:payload.categories.length,totalBytes:1024*payload.categories.length,categories:payload.categories.map(id=>({id,bytes:1024,files:1})),cancelled:false}
           if(action==='CLEAN_RUN')task.result={deletedFiles:2,deletedBytes:2048}
           if(action==='POPUP_STATUS')task.result={enabled:false,stats:{blockedTotal:3}}
           if(action==='SEND_MESSAGE')window.mockMessage={id:task.id,mode:payload.mode,state:'displayed',createdAt:Date.now(),ttlSeconds:payload.ttlSeconds}
@@ -38,7 +41,7 @@ const server = http.createServer((req,res) => {
         },
         cancelTask:async(id)=>{window.mockTasks.find(t=>t.id===id).status='CANCELLED';return {cancelRequested:true}}
       }
-    })
+    },status)
     const assert=(ok,message)=>{if(!ok)throw Error(message);console.log('PASS: '+message)}
     const nav=label=>page.getByRole('navigation').getByRole('button',{name:label,exact:true}).click()
     await page.goto('http://127.0.0.1:19229')
@@ -74,29 +77,36 @@ const server = http.createServer((req,res) => {
     assert(await page.getByRole('heading',{name:'病毒查杀',exact:true}).isVisible(),'selecting the current sidebar item returns to its overview')
     await page.getByRole('button',{name:'病毒库管理',exact:false}).click()
     await page.getByRole('heading',{name:'病毒库管理',exact:true}).waitFor()
-    assert(await page.getByLabel('签名库文件路径').isVisible(),'database management has its own page')
+    assert(await page.getByRole('button',{name:'重载病毒库',exact:true}).isVisible(),'database management has its own page')
+    await page.waitForFunction(()=>calls.some(x=>x.action==='AV_DB_INFO'))
+    const dbReads=await page.evaluate(()=>calls.filter(x=>x.action==='AV_DB_INFO').length)
+    await page.getByRole('button',{name:'刷新病毒库信息',exact:true}).click()
+    await page.waitForFunction(n=>calls.filter(x=>x.action==='AV_DB_INFO').length===n+1,dbReads)
     await nav('清理')
     assert(await page.locator('.operations').count()===0,'cleanup overview keeps operation controls off the landing page')
     await page.getByRole('button',{name:/系统垃圾/}).click()
     await page.getByRole('heading',{name:'系统垃圾',exact:true}).waitFor()
-    assert(await page.getByRole('button',{name:'确认清理所选分类',exact:true}).isDisabled(),'cleanup requires a matching completed scan')
-    await page.getByRole('button',{name:'扫描所选分类',exact:true}).click()
-    await page.getByRole('button',{name:'确认清理所选分类',exact:true}).waitFor()
-    await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='确认清理所选分类'&&!b.disabled))
-    await page.getByRole('button',{name:'确认清理所选分类',exact:true}).click()
+    assert(await page.getByRole('button',{name:'确认清理所选项目',exact:true}).isDisabled(),'cleanup requires a matching completed scan')
+    await page.getByRole('button',{name:'扫描所选项目',exact:true}).click()
+    await page.getByRole('button',{name:'确认清理所选项目',exact:true}).waitFor()
+    await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='确认清理所选项目'&&!b.disabled))
+    const recycle=page.getByLabel('回收站',{exact:true})
+    if(!await recycle.isVisible())await page.locator('details').filter({has:recycle}).locator('summary').click()
+    await recycle.check()
+    assert(await page.getByRole('button',{name:'确认清理所选项目',exact:true}).isDisabled(),'changed category requires rescan')
+    await recycle.uncheck()
+    await page.getByRole('button',{name:'确认清理所选项目',exact:true}).click()
     await page.getByRole('button',{name:'取消',exact:true}).click()
     assert(await page.evaluate(()=>!calls.some(x=>x.action==='CLEAN_RUN')),'dismissing confirmation never starts deletion')
-    await page.getByRole('button',{name:'确认清理所选分类',exact:true}).click()
+    await page.getByRole('button',{name:'确认清理所选项目',exact:true}).click()
     await page.getByRole('button',{name:'确认执行',exact:true}).click()
     await page.waitForFunction(()=>calls.some(x=>x.action==='CLEAN_RUN'))
-    assert(await page.evaluate(()=>calls.find(x=>x.action==='CLEAN_RUN').confirmed===true),'cleanup sends confirmation only after consent')
-    assert(await page.getByRole('button',{name:'确认清理所选分类',exact:true}).isDisabled(),'completed cleanup invalidates the old scan')
-    await page.getByLabel('回收站',{exact:true}).check()
-    assert(await page.getByRole('button',{name:'确认清理所选分类',exact:true}).isDisabled(),'changed category requires rescan')
+    assert(await page.evaluate(()=>{const run=calls.find(x=>x.action==='CLEAN_RUN');return run.confirmed===true&&run.payload.scanId===mockTasks.find(t=>t.type==='CLEAN_SCAN').id}),'cleanup sends confirmation and scan id only after consent')
+    assert(await page.getByRole('button',{name:'确认清理所选项目',exact:true}).isDisabled(),'completed cleanup invalidates the old scan')
     await page.getByRole('button',{name:'返回垃圾清理',exact:true}).click()
     await page.getByRole('button',{name:/清理记录/}).click()
     await page.getByRole('heading',{name:'清理记录',exact:true}).waitFor()
-    assert(await page.getByRole('button',{name:'确认清理所选分类',exact:true}).count()===0,'cleanup history is separate from deletion controls')
+    assert(await page.getByRole('button',{name:'确认清理所选项目',exact:true}).count()===0,'cleanup history is separate from deletion controls')
     await nav('弹窗拦截')
     await page.getByRole('button',{name:'设置拦截',exact:true}).click()
     await page.getByText('拦截已关闭，累计拦截 3 次',{exact:false}).waitFor()
@@ -142,8 +152,8 @@ const server = http.createServer((req,res) => {
     assert(await page.evaluate(()=>calls.filter(x=>x.action==='MESSAGE_STATUS').length)===messageReads,'leaving messages stops its status timer')
     await page.setViewportSize({width:820,height:560})
     assert(await page.evaluate(()=>document.querySelector('.workspace-body').scrollWidth<=document.querySelector('.workspace-body').clientWidth),'second-level page fits minimum window width')
-    fs.mkdirSync('out/design-preview',{recursive:true})
-    await page.screenshot({path:'out/design-preview/hardware-subpage.png'})
+    fs.mkdirSync(out,{recursive:true})
+    await page.screenshot({path:path.join(out,'hardware-subpage.png')})
     await nav('还原')
     await page.getByRole('button',{name:'设置保护',exact:true}).click()
     await page.getByRole('dialog').filter({hasText:'尚未实现'}).waitFor()
