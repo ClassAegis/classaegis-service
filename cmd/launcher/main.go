@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // launcher is the ClassAegis agent guardian (课佑管家启动器/守护者).
 // Desktop shortcut target. Starts ability + core, watches them, restarts on
-// crash with exponential backoff. Future Windows-service host (M1).
+// crash with exponential backoff. The installed Windows service owns Core when present.
 package main
 
 import (
@@ -83,7 +83,6 @@ type supervisor struct {
 	bin     string
 	core    *child
 	ability *child
-	ui      *exec.Cmd
 }
 
 func main() {
@@ -265,43 +264,66 @@ func (s *supervisor) start(c *child) {
 	log.Printf("[launcher] started %s (pid=%d)", c.name, cmd.Process.Pid)
 }
 
-func (s *supervisor) startUI() {
-	if maintenanceActive(s.dir) {
-		return
+func (s *supervisor) findUI() string {
+	// The launcher lives in bin in an installation, with the UI at its root.
+	// A flat development layout is confined to the launcher's own directory.
+	root := maintenanceRoot(s.dir)
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		log.Printf("[launcher] resolve ui directory failed: %v", err)
+		return ""
 	}
-	// candidates: packaged layout (<install>\课佑管家\ClassAegisService.exe, launcher
-	// lives in bin\) followed by development layouts.
 	candidates := []string{
-		filepath.Join(s.dir, "..", "ClassAegisService.exe"),
-		filepath.Join(s.dir, "..", "课佑管家", "ClassAegisService.exe"),
-		filepath.Join(s.dir, "..", "课佑管家", "课佑管家.exe"),
-		filepath.Join(s.dir, "..", "守界管家", "守界管家.exe"),
-		filepath.Join(s.dir, "..", "壹课管家", "壹课管家.exe"),
+		filepath.Join(root, "ClassAegisService.exe"),
+		filepath.Join(root, "课佑管家", "ClassAegisService.exe"),
+		filepath.Join(root, "课佑管家", "课佑管家.exe"),
+		filepath.Join(root, "守界管家", "守界管家.exe"),
+		filepath.Join(root, "壹课管家", "壹课管家.exe"),
 		filepath.Join(s.dir, "ui", "课佑管家.exe"),
 		filepath.Join(s.dir, "ui", "守界管家.exe"),
 		filepath.Join(s.dir, "ui", "壹课管家.exe"),
 	}
-	var uiPath string
 	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
-			uiPath = p
-			break
+		resolved, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			continue
+		}
+		if !withinDir(resolvedRoot, resolved) {
+			log.Printf("[launcher] ui 路径越界,拒绝拉起: %s -> %s", p, resolved)
+			continue
+		}
+		if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() {
+			return resolved
 		}
 	}
+	return ""
+}
+
+func (s *supervisor) startUI() {
+	if maintenanceActive(s.dir) {
+		return
+	}
+	uiPath := s.findUI()
 	if uiPath == "" {
 		log.Printf("[launcher] ui not found, skip")
 		return
 	}
-	// 只拉起候选目录内的可执行文件(路径越界防护)
-	if !withinDir(s.dir, uiPath) {
-		log.Printf("[launcher] ui 路径越界,拒绝拉起: %s", uiPath)
+	cmd := exec.Command(uiPath)
+	if s.config != "" {
+		config, err := filepath.Abs(s.config)
+		if err != nil {
+			log.Printf("[launcher] resolve ui configuration failed: %v", err)
+			return
+		}
+		cmd.Env = append(os.Environ(), "OCM_CONFIG="+config)
+	}
+	if err := cmd.Start(); err != nil {
+		log.Printf("[launcher] start ui failed: %v", err)
 		return
 	}
-	go func() {
-		cmd := exec.Command(uiPath)
-		_ = cmd.Start()
-		s.ui = cmd
-	}()
+	log.Printf("[launcher] started ui (pid=%d)", cmd.Process.Pid)
+	// Reap an explicit UI launch without adding it to the backend watchdog.
+	go func() { _ = cmd.Wait() }()
 }
 
 func (s *supervisor) watch() {
